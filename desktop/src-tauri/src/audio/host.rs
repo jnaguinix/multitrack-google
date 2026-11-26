@@ -560,4 +560,16 @@ mod tests {
             assert!(err_asio.contains("ASIO") && err_asio.contains("asio"), "{err_asio}");
         }
     }
+
+    #[cfg(feature = "asio")]
+    #[test]
+    fn test_host_asio_disponible_con_feature() {
+        let hosts = crate::audio::output::list_hosts();
+        assert!(
+            hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")),
+            "con la característica `asio` activa debe listar ASIO: {hosts:?}"
+        );
+        let asio = resolve_host(Some("ASIO")).expect("ASIO debe resolverse con la característica `asio`");
+        assert!(asio.id().name().eq_ignore_ascii_case("asio"));
+    }
 }
