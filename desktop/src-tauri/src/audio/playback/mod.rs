@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, 
 use std::sync::Arc;
 use std::time::Instant;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::audio::cache::{get_project_cache_dir, read_track_metadata};
 use crate::audio::metronome::{MetronomeConfig, MetronomeEngine};
-use crate::audio::output::{get_device_name, resolve_output_config, stream_needs_reopen, AudioEngineState, AudioStreamStats};
+use crate::audio::output::{resolve_output_config, stream_needs_reopen, AudioEngineState, AudioStreamStats};
 use crate::audio::pad::{PadConfig, PadControl};
 use crate::audio::pad_packs::PadPackBridge;
 use crate::audio::pitch::{new_pitch_shifter, PitchShifter};
@@ -1074,36 +1074,16 @@ impl PlaybackEngine {
         }
 
         let settings = engine_state.current_settings.lock().await.clone();
-        let host = cpal::default_host();
-        let devices = host.output_devices().map_err(|e| e.to_string())?;
+        let host = crate::audio::host::resolve_host(Some(&settings.host))?;
+        let host_name = host.id().name().to_string();
 
         // Un dispositivo elegido por el usuario que ya no está conectado NO se sustituye por el predeterminado de
         // Windows: el click y la guía saldrían por unos altavoces que oye el público.
-        let device = match settings.device_name {
-            Some(ref name) => {
-                let mut found = None;
-                for d in devices {
-                    if get_device_name(&d) == *name {
-                        found = Some(d);
-                        break;
-                    }
-                }
-                found.ok_or_else(|| {
-                    format!(
-                        "El dispositivo de salida «{name}» no está disponible. Conéctalo o elige otro en Ajustes de audio: \
-                         OmniTracks no usa otra salida en su lugar para que el click y la guía no lleguen al público."
-                    )
-                })?
-            }
-            None => host
-                .default_output_device()
-                .ok_or_else(|| "No hay dispositivo de salida predeterminado".to_string())?,
-        };
-        let device_name = get_device_name(&device);
+        let (device, device_name) = crate::audio::host::find_output_device(&host, settings.device_name.as_deref())?;
 
         let default_config = device
             .default_output_config()
-            .map_err(|e| format!("Error en configuración de salida: {e}"))?;
+            .map_err(|e| crate::audio::host::format_audio_open_error(&host_name, &device_name, &e.to_string()))?;
 
         // Con un proyecto con pistas cargado la salida debe abrirse a la frecuencia de su caché PCM (A08).
         // En modo sin secuencia (`pad_only`), tanto el pad como el click se generan al instante a la frecuencia del dispositivo.
@@ -1123,10 +1103,12 @@ impl PlaybackEngine {
         self.fade.lock().unwrap().set_sample_rate(FADE_MS, sample_rate_u32);
 
         let channels = default_config.channels() as usize;
+        let sample_format = default_config.sample_format();
+        let supported_buf = *default_config.buffer_size();
 
         // Ruteo de este dispositivo: el guardado si encaja con su cantidad de canales; si no, la propuesta. Se
         // valida antes de abrir nada: un ruteo inseguro impide reproducir en lugar de aplicarse a medias.
-        let routing_key = routing::device_key(host.id().name(), &device_name);
+        let routing_key = routing::device_key(&host_name, &device_name);
         let resolution = engine_state.routing_store.lock().unwrap().resolve(&routing_key, channels as u16);
         let issues = routing::validate(&resolution.config, channels as u16);
         if !issues.is_empty() {
@@ -1146,29 +1128,38 @@ impl PlaybackEngine {
             dev_disconnected_arc.store(true, Ordering::SeqCst);
             is_playing_arc_err.store(false, Ordering::SeqCst);
         };
-        let stream_config: cpal::StreamConfig = default_config.into();
+        let mut stream_config: cpal::StreamConfig = default_config.into();
+        stream_config.buffer_size = crate::audio::host::resolve_buffer_size(
+            &supported_buf,
+            settings.buffer_size,
+            crate::audio::host::is_asio_host(&host_name),
+        );
 
         // Búferes de mezcla preasignados aquí, fuera del hilo de audio (el callback no asigna memoria).
-        let mut mixer = BlockMixer::new(self.callback_shared());
-        let stream = device
-            .build_output_stream(
-                stream_config,
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    mixer.process(data, channels, sample_rate_u32);
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| format!("Error construyendo corriente de salida CPAL: {e}"))?;
+        let mixer = BlockMixer::new(self.callback_shared());
+        let stream = crate::audio::host::build_mixer_output_stream(
+            &device,
+            sample_format,
+            stream_config,
+            channels,
+            sample_rate_u32,
+            mixer,
+            err_fn,
+        )
+        .map_err(|e| crate::audio::host::format_audio_open_error(&host_name, &device_name, &e))?;
 
-        stream.play().map_err(|e| format!("Error iniciando stream: {e}"))?;
+        stream
+            .play()
+            .map_err(|e| crate::audio::host::format_audio_open_error(&host_name, &device_name, &e.to_string()))?;
         // Salida abierta y sonando: ahora sí, el aviso de desconexión ya no aplica.
         self.device_disconnected.store(false, Ordering::SeqCst);
         self.stream_rate.store(sample_rate_u32, Ordering::SeqCst);
         *self.open_device.lock().unwrap() = Some(OpenDeviceInfo {
+            host: host_name,
             name: device_name.clone(),
             sample_rate: sample_rate_u32,
             channels: channels as u16,
+            requested_host: crate::audio::host::normalize_host_name(Some(&settings.host)),
             requested_name: settings.device_name.clone(),
         });
         *stream_guard = Some(stream);

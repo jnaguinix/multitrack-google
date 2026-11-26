@@ -18,9 +18,14 @@ pub struct NativeSongSection {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDeviceInfo {
+    #[serde(default)]
+    pub host: String,
     pub name: String,
     pub sample_rate: u32,
     pub channels: u16,
+    /// El host que pidieron los ajustes al abrirlo. No viaja a la interfaz.
+    #[serde(skip)]
+    pub requested_host: String,
     /// El nombre que pidieron los ajustes al abrirlo (`None` = el predeterminado de Windows). No viaja a la interfaz.
     #[serde(skip)]
     pub requested_name: Option<String>,

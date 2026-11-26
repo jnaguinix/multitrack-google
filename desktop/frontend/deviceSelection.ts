@@ -8,6 +8,20 @@ interface NamedDevice {
   isDefault: boolean;
 }
 
+/** Controlador elegido en Ajustes de audio: conserva un host ausente para no cambiarlo a escondidas. */
+export function chooseSelectedHost(
+  saved: string | null | undefined,
+  hosts: string[]
+): { host: string; missing: boolean } {
+  const clean = saved?.trim();
+  if (clean) {
+    const matched = hosts.find((h) => h.toLowerCase() === clean.toLowerCase());
+    if (matched) return { host: matched, missing: false };
+    return { host: clean, missing: true };
+  }
+  return { host: hosts[0] ?? 'WASAPI', missing: false };
+}
+
 export function chooseSelectedDevice(
   saved: string | null | undefined,
   devices: NamedDevice[]

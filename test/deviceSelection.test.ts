@@ -1,5 +1,5 @@
 // Plan 6.8 (AG2 H11b): un dispositivo guardado que no está conectado no se sustituye por el predeterminado.
-import { chooseSelectedDevice, resolveActiveDevice } from '../desktop/frontend/deviceSelection';
+import { chooseSelectedDevice, chooseSelectedHost, resolveActiveDevice } from '../desktop/frontend/deviceSelection';
 
 function assert(condition: boolean, msg: string) {
   if (!condition) {
@@ -22,4 +22,11 @@ assert(chooseSelectedDevice(undefined, []).name === '', 'sin dispositivos no hay
 assert(resolveActiveDevice('Interfaz USB', devices)?.name === 'Interfaz USB', 'activo = el elegido');
 assert(resolveActiveDevice('Interfaz USB', [devices[0]]) === undefined, 'elegido ausente: no hay dispositivo activo (no se cae al predeterminado)');
 assert(resolveActiveDevice('', devices)?.name === 'Altavoces', 'sin elección se usa el predeterminado');
+
+// Selección de host (WASAPI / ASIO)
+assert(chooseSelectedHost('asio', ['WASAPI', 'ASIO']).host === 'ASIO', 'normaliza coincidencia de host sin distinguir mayúsculas');
+assert(!chooseSelectedHost('asio', ['WASAPI', 'ASIO']).missing, 'host presente no está ausente');
+const asioMissing = chooseSelectedHost('ASIO', ['WASAPI']);
+assert(asioMissing.host === 'ASIO' && asioMissing.missing, 'conserva ASIO ausente y lo marca no disponible');
+assert(chooseSelectedHost(null, ['WASAPI', 'ASIO']).host === 'WASAPI', 'sin guardado elige el primero disponible');
 console.log('deviceSelection: OK');

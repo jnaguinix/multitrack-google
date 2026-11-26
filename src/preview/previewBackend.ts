@@ -66,17 +66,22 @@ function scannedFolder() {
 }
 
 const savedRouting = new Map<string, RoutingConfig>();
-const deviceChannels = (name: string | null) => (name && name.includes('4 salidas') ? 4 : 2);
+const deviceChannels = (name: string | null, hostName = 'WASAPI') => {
+  if (hostName.toUpperCase() === 'ASIO' || (name && name.includes('ASIO'))) return 8;
+  return name && name.includes('4 salidas') ? 4 : 2;
+};
 
-function routingInfo(name: string | null): RoutingInfo {
-  const channels = deviceChannels(name);
-  const saved = savedRouting.get(name ?? '');
+function routingInfo(name: string | null, hostName = 'WASAPI'): RoutingInfo {
+  const host = hostName.toUpperCase() === 'ASIO' ? 'ASIO' : 'WASAPI';
+  const channels = deviceChannels(name, host);
+  const key = `${host.toLowerCase()}|${name ?? ''}`;
+  const saved = savedRouting.get(key);
   const stale = Boolean(saved && saved.channels !== channels);
   const config = saved && !stale ? saved : proposeRouting(channels);
   const issues = validateRouting(config, channels);
   return {
     deviceName: name,
-    host: 'WASAPI',
+    host,
     deviceFound: true,
     channels,
     config,
@@ -86,9 +91,20 @@ function routingInfo(name: string | null): RoutingInfo {
     valid: issues.length === 0,
     issues,
     notes:
-      channels <= 2
-        ? ['Windows (WASAPI compartido) solo expone los canales que declara el controlador. Para usar más canales hace falta ASIO o un formato multicanal configurado en Windows.', 'Comprueba cada canal con el tono de prueba antes de un servicio.']
-        : [`Windows expone ${channels} canales de salida en este dispositivo. Una salida de audífonos que solo replica a otra no se distingue por software.`, 'Comprueba cada canal con el tono de prueba antes de un servicio.'],
+      host === 'ASIO'
+        ? [
+            `Modo ASIO directo (${channels} salidas independientes). Acceso de baja latencia directo a la interfaz.`,
+            'Comprueba cada canal con el tono de prueba antes de un servicio.',
+          ]
+        : channels <= 2
+          ? [
+              'Windows (WASAPI compartido) solo expone los canales que declara el controlador. Para usar más canales hace falta ASIO o un formato multicanal configurado en Windows.',
+              'Comprueba cada canal con el tono de prueba antes de un servicio.',
+            ]
+          : [
+              `Windows expone ${channels} canales de salida en este dispositivo. Una salida de audífonos que solo replica a otra no se distingue por software.`,
+              'Comprueba cada canal con el tono de prueba antes de un servicio.',
+            ],
     summary: '',
   };
 }
@@ -463,29 +479,64 @@ export function createPreviewBackend() {
       settings = { ...settings, ...(a?.settings ?? a ?? {}) };
       return settings;
     },
-    audio_list_hosts: () => ['WASAPI'],
-    audio_list_devices: () => [
-      {
-        id: 'Altavoces (vista previa)', name: 'Altavoces (vista previa)', host: 'WASAPI', isDefault: true, channels: 2,
-        defaultSampleRate: 48000, supportedSampleRates: [44100, 48000, 96000], minBufferSize: 64, maxBufferSize: 4096, sampleFormat: 'f32',
-      },
-      {
-        id: 'Interfaz 4 salidas (vista previa)', name: 'Interfaz 4 salidas (vista previa)', host: 'WASAPI', isDefault: false, channels: 4,
-        defaultSampleRate: 48000, supportedSampleRates: [44100, 48000, 96000], minBufferSize: 64, maxBufferSize: 4096, sampleFormat: 'f32',
-      },
-    ],
-    audio_get_routing: (a) => routingInfo(a?.deviceName ?? null),
+    audio_list_hosts: () => ['WASAPI', 'ASIO'],
+    audio_list_devices: (a) =>
+      String(a?.host ?? '').toUpperCase() === 'ASIO'
+        ? [
+            {
+              id: 'Focusrite USB ASIO (vista previa)',
+              name: 'Focusrite USB ASIO (vista previa)',
+              host: 'ASIO',
+              isDefault: true,
+              channels: 8,
+              defaultSampleRate: 48000,
+              supportedSampleRates: [44100, 48000, 96000],
+              minBufferSize: 64,
+              maxBufferSize: 2048,
+              sampleFormat: 'i32',
+            },
+          ]
+        : [
+            {
+              id: 'Altavoces (vista previa)',
+              name: 'Altavoces (vista previa)',
+              host: 'WASAPI',
+              isDefault: true,
+              channels: 2,
+              defaultSampleRate: 48000,
+              supportedSampleRates: [44100, 48000, 96000],
+              minBufferSize: 64,
+              maxBufferSize: 4096,
+              sampleFormat: 'f32',
+            },
+            {
+              id: 'Interfaz 4 salidas (vista previa)',
+              name: 'Interfaz 4 salidas (vista previa)',
+              host: 'WASAPI',
+              isDefault: false,
+              channels: 4,
+              defaultSampleRate: 48000,
+              supportedSampleRates: [44100, 48000, 96000],
+              minBufferSize: 64,
+              maxBufferSize: 4096,
+              sampleFormat: 'f32',
+            },
+          ],
+    audio_get_routing: (a) => routingInfo(a?.deviceName ?? null, a?.host ?? settings.host ?? 'WASAPI'),
     audio_set_routing: (a) => {
+      const hostName = String(a?.host ?? settings.host ?? 'WASAPI');
       const name = a?.deviceName ?? null;
-      const ch = deviceChannels(name);
+      const ch = deviceChannels(name, hostName);
+      const key = `${hostName.toLowerCase()}|${name ?? ''}`;
       const cfg = { ...(a?.config as RoutingConfig), custom: true };
-      if (validateRouting(cfg, ch).length === 0) savedRouting.set(name ?? '', cfg);
-      const info = routingInfo(name);
+      if (validateRouting(cfg, ch).length === 0) savedRouting.set(key, cfg);
+      const info = routingInfo(name, hostName);
       return validateRouting(cfg, ch).length === 0 ? info : { ...info, config: cfg, valid: false, issues: validateRouting(cfg, ch) };
     },
     audio_reset_routing: (a) => {
-      savedRouting.delete(a?.deviceName ?? '');
-      return routingInfo(a?.deviceName ?? null);
+      const hostName = String(a?.host ?? settings.host ?? 'WASAPI');
+      savedRouting.delete(`${hostName.toLowerCase()}|${a?.deviceName ?? ''}`);
+      return routingInfo(a?.deviceName ?? null, hostName);
     },
     audio_reopen_stream: () => null,
     audio_test_tone: () => null,

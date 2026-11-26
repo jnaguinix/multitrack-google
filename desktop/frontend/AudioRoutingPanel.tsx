@@ -13,6 +13,8 @@ type Invoke = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Prom
 
 interface Props {
   invoke: Invoke | undefined;
+  /** Controlador de audio elegido en Ajustes (`WASAPI`, `ASIO`, etc.). */
+  host?: string;
   /** Dispositivo elegido en Ajustes de audio (`null` = el predeterminado de Windows). */
   deviceName: string | null;
   /** Mientras suena no se puede cambiar el ruteo. */
@@ -27,7 +29,7 @@ interface Props {
  * La propuesta sale de los canales independientes que expone el dispositivo; se puede editar y se guarda por
  * dispositivo. Nada se guarda ni se aplica si el motor lo considera inseguro (click o guía llegando al público).
  */
-export const AudioRoutingPanel: React.FC<Props> = ({ invoke, deviceName, isPlaying, onTestChannel, testingChannel }) => {
+export const AudioRoutingPanel: React.FC<Props> = ({ invoke, host, deviceName, isPlaying, onTestChannel, testingChannel }) => {
   const [info, setInfo] = useState<RoutingInfo | null>(null);
   const [draft, setDraft] = useState<RoutingConfig | null>(null);
   const [message, setMessage] = useState('');
@@ -37,14 +39,14 @@ export const AudioRoutingPanel: React.FC<Props> = ({ invoke, deviceName, isPlayi
   const load = useCallback(async () => {
     if (!invoke) return;
     try {
-      const res = await invoke<RoutingInfo>('audio_get_routing', { deviceName });
+      const res = await invoke<RoutingInfo>('audio_get_routing', { host, deviceName });
       setInfo(res);
       setDraft(res.config);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [invoke, deviceName]);
+  }, [invoke, host, deviceName]);
 
   useEffect(() => {
     void load();
@@ -58,7 +60,7 @@ export const AudioRoutingPanel: React.FC<Props> = ({ invoke, deviceName, isPlayi
     setBusy(true);
     setMessage('');
     try {
-      const res = await invoke<RoutingInfo>('audio_set_routing', { deviceName, config: draft });
+      const res = await invoke<RoutingInfo>('audio_set_routing', { host, deviceName, config: draft });
       setInfo(res);
       if (res.valid) {
         setDraft(res.config);
@@ -78,7 +80,7 @@ export const AudioRoutingPanel: React.FC<Props> = ({ invoke, deviceName, isPlayi
     setBusy(true);
     setMessage('');
     try {
-      const res = await invoke<RoutingInfo>('audio_reset_routing', { deviceName });
+      const res = await invoke<RoutingInfo>('audio_reset_routing', { host, deviceName });
       setInfo(res);
       setDraft(res.config);
       setError('');
@@ -204,7 +206,7 @@ export const AudioRoutingPanel: React.FC<Props> = ({ invoke, deviceName, isPlayi
 
       <details className="text-xs text-neutral-400">
         <summary className="cursor-pointer select-none flex items-center gap-1.5 w-fit">
-          <Info size={12} /> Qué canales ve Windows
+          <Info size={12} /> {info.host.toUpperCase() === 'ASIO' ? 'Qué canales ve ASIO' : 'Qué canales ve Windows'}
         </summary>
         <ul className="mt-1 space-y-1 list-disc pl-5">
           {info.notes.map((n) => (
