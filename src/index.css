@@ -463,6 +463,29 @@
   color: var(--lt-text);
 }
 
+.lt-aur-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  width: 100%;
+}
+
+.lt-aur-row .lt-route {
+  font-size: 11px;
+  padding: 0 2px;
+}
+
+.lt-route[data-mode="monitor-only"] {
+  background: color-mix(in srgb, #a78bfa 24%, var(--lt-panel));
+  border-color: #a78bfa;
+  color: #f5f3ff;
+}
+
+.lt-strip[data-monitor-only="true"] {
+  border-color: color-mix(in srgb, #a78bfa 55%, var(--lt-line));
+  background: color-mix(in srgb, #a78bfa 7%, var(--lt-strip));
+}
+
 /* Output Master Buses (Main L/R & Click / Cue) */
 .lt-strip.lt-bus {
   width: 100px;

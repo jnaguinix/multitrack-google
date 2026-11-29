@@ -1085,6 +1085,7 @@
                 muted: Arc::new(AtomicBool::new(false)),
                 soloed: Arc::new(AtomicBool::new(false)),
                 monitor: Arc::new(AtomicBool::new(false)),
+                monitor_only: Arc::new(AtomicBool::new(false)),
                 split: Arc::new(AtomicBool::new(false)),
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
@@ -1111,6 +1112,7 @@
                 muted: Arc::clone(&t.muted),
                 soloed: Arc::clone(&t.soloed),
                 monitor: Arc::clone(&t.monitor),
+                monitor_only: Arc::clone(&t.monitor_only),
                 split: Arc::clone(&t.split),
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
@@ -2238,6 +2240,64 @@
     }
 
     #[tokio::test]
+    async fn test_monitor_only_suena_solo_en_auriculares_y_nunca_en_main() {
+        for (n, cue_out) in [(2usize, 0usize), (4, 3)] {
+            let music_outs: &[usize] = if n == 2 { &[1] } else { &[0, 1] };
+            let engine = solo_monitor(&format!("mon_only_{n}"), &proponer_ruteo(n as u16)).await;
+            // Activar «Int.» (solo auriculares): debe sonar en Monitor y quedar en 0 exacto en Main.
+            engine.set_track_monitor_only("musica", true).await;
+            asentar_picos(&engine, n);
+            let _ = engine.take_meters();
+            let p = picos_por_canal(&engine, n, 80);
+            let meters = engine.take_meters();
+            assert!(p[cue_out] > 1e-3, "con {n} salidas, «Int.» debe sonar en auriculares: {p:?}");
+            for &m in music_outs {
+                assert_eq!(p[m], 0.0, "con {n} salidas, «Int.» no debe colarse en la salida de sala {m}: {p:?}");
+            }
+            if n == 4 {
+                assert_eq!(p[2], 0.0, "con 4 salidas, «Int.» no va por el canal del click: {p:?}");
+            }
+            assert_eq!(meters.main.l, 0.0, "el medidor de Main debe quedar en 0");
+            assert_eq!(meters.main.r, 0.0, "el medidor de Main R debe quedar en 0");
+            assert!(meters.monitor.l > 1e-3, "el medidor de Monitor debe mostrar la pista interna: {meters:?}");
+
+            // Mute silencia también «Int.».
+            engine.set_track_controls("musica", None, None, Some(true), None, None).await;
+            asentar_picos(&engine, n);
+            let m = picos_por_canal(&engine, n, 40);
+            assert_eq!(m[cue_out], 0.0, "en mute, «Int.» queda en silencio: {m:?}");
+
+            // Quitar mute y apagar «Int.» devuelve la pista a la sala y la quita de auriculares.
+            engine.set_track_controls("musica", None, None, Some(false), None, None).await;
+            engine.set_track_monitor_only("musica", false).await;
+            asentar_picos(&engine, n);
+            let fin = picos_por_canal(&engine, n, 80);
+            assert_eq!(fin[cue_out], 0.0, "al apagar «Int.» deja de salir por auriculares: {fin:?}");
+            assert!(fin[music_outs[0]] > 1e-3, "al apagar «Int.» vuelve a salir por la sala: {fin:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_monitor_only_viaja_desde_la_carga_y_se_informa_en_el_estado() {
+        let dir = escribir_cache_lr("mon_only_carga", &[("stem-01", 48_000, 8_000, 8_000)]);
+        let engine = PlaybackEngine::new(Arc::new(AudioStreamStats::default()));
+        engine.routing.store(&RouteTable::from_config(&proponer_ruteo(2)));
+        let mut ctl = control_inicial("stem-01", 1.0, 0, false, "main");
+        ctl.monitor_only = Some(true);
+        engine
+            .load_project_with_controls(dir.as_path(), "mon_only_carga", 48_000, None, None, None, None, Some(vec![ctl]))
+            .await
+            .unwrap();
+        let snap = engine.get_playback_state();
+        assert_eq!(snap.track_controls.len(), 1);
+        assert!(snap.track_controls[0].monitor_only, "el estado debe informar monitorOnly=true");
+        engine.is_playing.store(true, Ordering::SeqCst);
+        let p = picos_por_canal(&engine, 2, 80);
+        assert!(p[0] > 1e-3, "desde el primer bloque suena en auriculares: {p:?}");
+        assert_eq!(p[1], 0.0, "nunca se cuela a la sala al arrancar: {p:?}");
+    }
+
+    #[tokio::test]
     async fn test_monitor_respeta_mute_y_el_volumen_general() {
         // 2 salidas: auriculares a la izquierda (0), música a la derecha (1).
         let engine = solo_monitor("mon_mute", &proponer_ruteo(2)).await;
@@ -2771,6 +2831,7 @@
                 muted: Arc::new(AtomicBool::new(false)),
                 soloed: Arc::new(AtomicBool::new(false)),
                 monitor: Arc::new(AtomicBool::new(false)),
+                monitor_only: Arc::new(AtomicBool::new(false)),
                 split: Arc::new(AtomicBool::new(false)),
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
@@ -2796,6 +2857,7 @@
                 muted: Arc::clone(&t.muted),
                 soloed: Arc::clone(&t.soloed),
                 monitor: Arc::clone(&t.monitor),
+                monitor_only: Arc::clone(&t.monitor_only),
                 split: Arc::clone(&t.split),
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
@@ -2933,6 +2995,7 @@
             soloed: Some(false),
             bus: Some(bus.to_string()),
             monitor: Some(false),
+            monitor_only: Some(false),
             split_sequence: Some(false),
             cue_gain: Some(0.5),
             cue_muted: Some(false),
@@ -3033,6 +3096,7 @@
             muted: Arc::new(AtomicBool::new(false)),
             soloed: Arc::new(AtomicBool::new(false)),
             monitor: Arc::new(AtomicBool::new(false)),
+            monitor_only: Arc::new(AtomicBool::new(false)),
             split: Arc::new(AtomicBool::new(false)),
             cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             cue_muted: Arc::new(AtomicBool::new(false)),

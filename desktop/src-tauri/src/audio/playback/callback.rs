@@ -341,6 +341,7 @@ impl BlockMixer {
             let is_solo = trk.soloed.load(Ordering::Relaxed);
             let track_bus = TrackBus::from_u8(trk.bus.load(Ordering::Relaxed));
             let monitor_on = trk.monitor.load(Ordering::Relaxed);
+            let monitor_only = trk.monitor_only.load(Ordering::Relaxed);
             let split_on = trk.split.load(Ordering::Relaxed);
             let solo_silent = any_solo && !is_solo;
             // Secuencia dividida: el mute de la pista apaga la música (canal derecho); el click y la guía del canal
@@ -416,9 +417,11 @@ impl BlockMixer {
                             let (ml, mr) = apply_pan(r, r, law);
                             pk_l = pk_l.max(ml.abs());
                             pk_r = pk_r.max(mr.abs());
-                            main_l[f] += ml;
-                            main_r[f] += mr;
-                            if monitor_on {
+                            if !monitor_only {
+                                main_l[f] += ml;
+                                main_r[f] += mr;
+                            }
+                            if monitor_on || monitor_only {
                                 mon_l[f] += ml;
                                 mon_r[f] += mr;
                             }
@@ -430,23 +433,27 @@ impl BlockMixer {
                     pk_r = pk_r.max(tr.abs());
                     match track_bus {
                         TrackBus::Main => {
-                            main_l[f] += tl;
-                            main_r[f] += tr;
+                            if !monitor_only {
+                                main_l[f] += tl;
+                                main_r[f] += tr;
+                            }
                         }
                         TrackBus::CueClick => {
                             cue_l[f] += tl;
                             cue_r[f] += tr;
                         }
                         TrackBus::Both => {
-                            both_l[f] += tl;
-                            both_r[f] += tr;
+                            if !monitor_only {
+                                both_l[f] += tl;
+                                both_r[f] += tr;
+                            }
                         }
                         TrackBus::Guide => {
                             guide_l[f] += tl;
                             guide_r[f] += tr;
                         }
                     }
-                    if monitor_on {
+                    if monitor_on || monitor_only {
                         mon_l[f] += tl;
                         mon_r[f] += tr;
                     }

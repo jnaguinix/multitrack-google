@@ -8,6 +8,7 @@ import {
 import { useLiveMeters } from '../audio/liveMeters';
 import { isClickTrack, isGuideTrack, sortInstrumentTracks } from '../utils/instrumentCatalog';
 import { groupToggleTargets } from '../utils/trackGroups';
+import { hasAnyMonitorSend } from '../utils/trackMonitorMode';
 import { computeMixerLevels, padLevels, trackLevels } from '../utils/mixerLevels';
 import { DEFAULT_PAD_GAIN, isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex } from '../utils/padSong';
 import { SongMapStrip } from './SongMapStrip';
@@ -353,7 +354,9 @@ export interface MultitrackMixerProps {
   onChangeMasterGain: (gain: number) => void;
   /** «Aur.»: enviar una pista también a los auriculares. */
   onToggleTrackMonitor?: (trackId: string) => void;
-  /** Volumen general de lo enviado a los auriculares con «Aur.». */
+  /** «Int.»: enviar una pista únicamente a los auriculares (no sale al público). */
+  onToggleTrackMonitorOnly?: (trackId: string) => void;
+  /** Volumen general de lo enviado a los auriculares con «Aur.» o «Int.». */
   onChangeMonitorGain?: (gain: number) => void;
   /** Secuencia dividida: volumen y mute de su canal izquierdo (click y guía). */
   onChangeTrackCueGain?: (trackId: string, gain: number) => void;
@@ -383,6 +386,7 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
   onToggleClick,
   onChangeMasterGain,
   onToggleTrackMonitor,
+  onToggleTrackMonitorOnly,
   onChangeMonitorGain,
   onChangeTrackCueGain,
   onToggleTrackCueMute,
@@ -532,6 +536,7 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
               <div
                 key={track.id}
                 style={{ '--c': track.color } as React.CSSProperties}
+                data-monitor-only={track.monitorOnly ? 'true' : undefined}
                 className={`lt-strip ${isDimmed ? 'lt-dim' : ''}`}
               >
                 <div className="lt-cap" />
@@ -585,22 +590,43 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
                   </button>
                 </div>
 
-                {onToggleTrackMonitor && (
-                  <button
-                    type="button"
-                    className="lt-route"
-                    data-bus={track.monitor ? 'cue-click' : 'main'}
-                    aria-pressed={Boolean(track.monitor)}
-                    aria-label={`Enviar ${displayName} a los auriculares`}
-                    title={
-                      track.monitor
-                        ? 'Se oye también en los auriculares. Pulsa para quitarla.'
-                        : 'Enviar esta pista también a los auriculares (sigue sonando en la sala).'
-                    }
-                    onClick={() => onToggleTrackMonitor(track.id)}
-                  >
-                    Aur.
-                  </button>
+                {(onToggleTrackMonitor || onToggleTrackMonitorOnly) && (
+                  <div className={onToggleTrackMonitor && onToggleTrackMonitorOnly ? 'lt-aur-row' : undefined}>
+                    {onToggleTrackMonitor && (
+                      <button
+                        type="button"
+                        className="lt-route"
+                        data-bus={track.monitor ? 'cue-click' : 'main'}
+                        aria-pressed={Boolean(track.monitor)}
+                        aria-label={`Enviar ${displayName} a los auriculares`}
+                        title={
+                          track.monitor
+                            ? 'Se oye en la sala y también en los auriculares. Pulsa para quitar de auriculares.'
+                            : 'Enviar esta pista también a los auriculares (sigue sonando en la sala).'
+                        }
+                        onClick={() => onToggleTrackMonitor(track.id)}
+                      >
+                        Aur.
+                      </button>
+                    )}
+                    {onToggleTrackMonitorOnly && (
+                      <button
+                        type="button"
+                        className="lt-route"
+                        data-mode={track.monitorOnly ? 'monitor-only' : 'off'}
+                        aria-pressed={Boolean(track.monitorOnly)}
+                        aria-label={`Solo auriculares para ${displayName} (no suena afuera)`}
+                        title={
+                          track.monitorOnly
+                            ? 'Solo suena en auriculares (silenciada afuera). Pulsa para volver a sacarla a la sala.'
+                            : 'Escuchar esta pista únicamente en auriculares (no saldrá al público).'
+                        }
+                        onClick={() => onToggleTrackMonitorOnly(track.id)}
+                      >
+                        Int.
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -679,12 +705,12 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
           {onChangeMonitorGain && (
             <FixedStrip
               name="Monitor"
-              sub="Aur. en auriculares"
+              sub="Aur. / Int."
               color="#a78bfa"
               live={live}
               gain={project.monitorGain ?? 1}
               muted={false}
-              dim={padOnly ? !project.padMonitor : !project.tracks.some((tr) => tr.monitor)}
+              dim={!hasAnyMonitorSend(project)}
               noButtons
               levelsOf={busLevelsOf('monitor')}
               onChangeGain={onChangeMonitorGain}

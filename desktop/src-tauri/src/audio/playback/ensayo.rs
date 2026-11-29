@@ -368,6 +368,7 @@ fn control_inicial(id: &str, muted: bool) -> InitialTrackControl {
         soloed: Some(false),
         bus: Some("main".to_string()),
         monitor: None,
+        monitor_only: None,
         split_sequence: None,
         cue_gain: None,
         cue_muted: None,

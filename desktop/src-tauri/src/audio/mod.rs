@@ -459,6 +459,7 @@ pub async fn audio_set_track_controls(
     soloed: Option<bool>,
     bus: Option<String>,
     monitor: Option<bool>,
+    monitor_only: Option<bool>,
     split_sequence: Option<bool>,
     cue_gain: Option<f32>,
     cue_muted: Option<bool>,
@@ -469,6 +470,9 @@ pub async fn audio_set_track_controls(
         .await;
     if let Some(m) = monitor {
         state.playback.set_track_monitor(&track_id, m).await;
+    }
+    if let Some(mo) = monitor_only {
+        state.playback.set_track_monitor_only(&track_id, mo).await;
     }
     if let Some(s) = split_sequence {
         state.playback.set_track_split(&track_id, s).await;

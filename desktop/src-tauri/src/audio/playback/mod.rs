@@ -626,6 +626,7 @@ impl PlaybackEngine {
                 muted: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.muted).unwrap_or(false))),
                 soloed: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.soloed).unwrap_or(false))),
                 monitor: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.monitor).unwrap_or(false))),
+                monitor_only: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.monitor_only).unwrap_or(false))),
                 split: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.split_sequence).unwrap_or(false))),
                 cue_gain: Arc::new(AtomicU32::new(initial_ctl.and_then(|c| c.cue_gain).map_or(1.0f32, sane_gain).to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.cue_muted).unwrap_or(false))),
@@ -672,6 +673,7 @@ impl PlaybackEngine {
                 muted: Arc::clone(&t.muted),
                 soloed: Arc::clone(&t.soloed),
                 monitor: Arc::clone(&t.monitor),
+                monitor_only: Arc::clone(&t.monitor_only),
                 split: Arc::clone(&t.split),
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
@@ -918,6 +920,14 @@ impl PlaybackEngine {
         let tracks = self.tracks.lock().await;
         if let Some(trk) = tracks.iter().find(|t| t.track_id == track_id) {
             trk.monitor.store(monitor, Ordering::Relaxed);
+        }
+    }
+
+    /// Marca o desmarca una pista para sonar únicamente en los auriculares («Int.», sin salir a Main).
+    pub async fn set_track_monitor_only(&self, track_id: &str, monitor_only: bool) {
+        let tracks = self.tracks.lock().await;
+        if let Some(trk) = tracks.iter().find(|t| t.track_id == track_id) {
+            trk.monitor_only.store(monitor_only, Ordering::Relaxed);
         }
     }
 

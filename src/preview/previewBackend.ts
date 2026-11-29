@@ -26,6 +26,7 @@ interface TrackControl {
   muted: boolean;
   soloed: boolean;
   monitor: boolean;
+  monitorOnly: boolean;
   splitSequence: boolean;
   cueGain: number;
   cueMuted: boolean;
@@ -190,10 +191,16 @@ export function createPreviewBackend() {
       const level = playing && padState.enabled ? Math.min(0.9, (0.22 + 0.08 * Math.sin(t * 0.8)) * Math.min(2, padState.gain)) : 0;
       tracks.push({ trackId: '__pad__', l: level, r: level * 0.96 });
     }
-    const sum = Math.min(0.98, tracks.reduce((m, x) => Math.max(m, x.l), 0) * masterGain);
+    const sum = Math.min(
+      0.98,
+      tracks.reduce((m, x) => (controls.get(x.trackId)?.monitorOnly ? m : Math.max(m, x.l)), 0) * masterGain
+    );
     const pair = (v: number) => ({ l: v, r: v * 0.95 });
-    // Envío a auriculares: pistas marcadas «Aur.» y audibles, con el fader Monitor.
-    const sentFromTracks = tracks.reduce((m, x) => (controls.get(x.trackId)?.monitor ? Math.max(m, x.l) : m), 0);
+    // Envío a auriculares: pistas marcadas «Aur.» o «Int.» y audibles, con el fader Monitor.
+    const sentFromTracks = tracks.reduce((m, x) => {
+      const ctl = controls.get(x.trackId);
+      return ctl?.monitor || ctl?.monitorOnly ? Math.max(m, x.l) : m;
+    }, 0);
     const padMonitorLv = padState.activeMode && padState.monitor ? (tracks.find((x) => x.trackId === '__pad__')?.l ?? 0) : 0;
     const monitor = Math.min(0.98, Math.max(sentFromTracks, padMonitorLv) * monitorGain);
     const clickLv = playing && clickEnabled ? Math.min(0.9, 0.35 * clickGain * Math.abs(Math.sin(t * (bpm / 60) * Math.PI * clickSubdivision))) : 0;
@@ -346,7 +353,7 @@ export function createPreviewBackend() {
       vamping = false;
       loopRange = null;
       controls.clear();
-      for (const t of song?.tracks ?? []) controls.set(t.id, { gain: t.gain, pan: Math.round(t.pan * 100), muted: t.muted, soloed: t.soloed, monitor: false, splitSequence: false, cueGain: 1, cueMuted: false, bus: 'main' });
+      for (const t of song?.tracks ?? []) controls.set(t.id, { gain: t.gain, pan: Math.round(t.pan * 100), muted: t.muted, soloed: t.soloed, monitor: Boolean(t.monitor), monitorOnly: Boolean(t.monitorOnly), splitSequence: Boolean(t.splitSequence), cueGain: t.cueGain ?? 1, cueMuted: Boolean(t.cueMuted), bus: 'main' });
       const trackPeaks: Record<string, number[]> = {};
       for (const t of song?.tracks ?? []) trackPeaks[t.id] = t.peaks;
       return {
@@ -406,9 +413,10 @@ export function createPreviewBackend() {
 
     // ---- Motor: mezcla
     audio_set_track_controls: (a) => {
-      const c = controls.get(a?.trackId) ?? { gain: 1, pan: 0, muted: false, soloed: false, monitor: false, splitSequence: false, cueGain: 1, cueMuted: false, bus: 'main' };
+      const c = controls.get(a?.trackId) ?? { gain: 1, pan: 0, muted: false, soloed: false, monitor: false, monitorOnly: false, splitSequence: false, cueGain: 1, cueMuted: false, bus: 'main' };
       if (a?.gain != null) c.gain = a.gain;
       if (a?.monitor != null) c.monitor = Boolean(a.monitor);
+      if (a?.monitorOnly != null) c.monitorOnly = Boolean(a.monitorOnly);
       if (a?.splitSequence != null) c.splitSequence = Boolean(a.splitSequence);
       if (a?.cueGain != null) c.cueGain = a.cueGain;
       if (a?.cueMuted != null) c.cueMuted = Boolean(a.cueMuted);

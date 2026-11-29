@@ -70,7 +70,7 @@ function makeProject(n = 6): SongProject {
 
 /** Motor simulado: aplica las órdenes con una latencia aleatoria, como las tareas independientes de Tauri. */
 class FakeEngine {
-  tracks = new Map<string, { gain: number; pan: number; muted: boolean; soloed: boolean; bus: string; monitor: boolean }>();
+  tracks = new Map<string, { gain: number; pan: number; muted: boolean; soloed: boolean; bus: string; monitor: boolean; monitorOnly: boolean }>();
   master = { masterGain: 1, cueMasterGain: 0.708, monitorGain: 1 };
   pitch = 0;
   calls: string[] = [];
@@ -83,8 +83,8 @@ class FakeEngine {
     if (this.maxDelay > 0) await sleep(Math.floor(this.random() * this.maxDelay));
     const a = args ?? {};
     if (cmd === 'audio_set_track_controls' && !this.deaf) {
-      const t = this.tracks.get(a.trackId as string) ?? { gain: 1, pan: 0, muted: false, soloed: false, bus: 'main', monitor: false };
-      for (const k of ['gain', 'pan', 'muted', 'soloed', 'bus', 'monitor'] as const) if (k in a) (t as Record<string, unknown>)[k] = a[k];
+      const t = this.tracks.get(a.trackId as string) ?? { gain: 1, pan: 0, muted: false, soloed: false, bus: 'main', monitor: false, monitorOnly: false };
+      for (const k of ['gain', 'pan', 'muted', 'soloed', 'bus', 'monitor', 'monitorOnly'] as const) if (k in a) (t as Record<string, unknown>)[k] = a[k];
       this.tracks.set(a.trackId as string, t);
     } else if (cmd === 'audio_set_master_gains') {
       if ('masterGain' in a) this.master.masterGain = a.masterGain as number;
@@ -105,7 +105,7 @@ function matches(engine: FakeEngine, p: SongProject): boolean {
   return p.tracks.every((t) => {
     const d = desiredTrack(t);
     const e = engine.tracks.get(t.id);
-    return !!e && Math.abs(e.gain - d.gain) < 1e-9 && e.pan === d.pan && e.muted === d.muted && e.soloed === d.soloed && e.bus === d.bus && e.monitor === d.monitor;
+    return !!e && Math.abs(e.gain - d.gain) < 1e-9 && e.pan === d.pan && e.muted === d.muted && e.soloed === d.soloed && e.bus === d.bus && e.monitor === d.monitor && e.monitorOnly === d.monitorOnly;
   });
 }
 
@@ -200,7 +200,7 @@ async function main() {
     project.tracks[0].pan = 0.35; // el pan decimal de la interfaz debe llegar como entero
     project.tracks[1].pan = -1;
     const allowed: Record<string, string[]> = {
-      audio_set_track_controls: ['trackId', 'gain', 'pan', 'muted', 'soloed', 'bus', 'monitor', 'splitSequence', 'cueGain', 'cueMuted'],
+      audio_set_track_controls: ['trackId', 'gain', 'pan', 'muted', 'soloed', 'bus', 'monitor', 'monitorOnly', 'splitSequence', 'cueGain', 'cueMuted'],
       audio_set_master_gains: ['masterGain', 'cueMasterGain', 'monitorGain'],
       audio_set_pitch: ['semitones'],
       audio_set_metronome: ['config'],

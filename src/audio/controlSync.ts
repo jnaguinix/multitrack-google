@@ -27,6 +27,8 @@ export interface EngineTrackControl {
   bus: string;
   /** «Aur.»: la pista también va a los auriculares. */
   monitor?: boolean;
+  /** «Int.»: la pista suena únicamente en los auriculares (sin salir a Main). */
+  monitorOnly?: boolean;
   splitSequence?: boolean;
   cueGain?: number;
   cueMuted?: boolean;
@@ -56,6 +58,7 @@ export interface TrackDesired {
   muted: boolean;
   soloed: boolean;
   monitor: boolean;
+  monitorOnly: boolean;
   splitSequence: boolean;
   cueGain: number;
   cueMuted: boolean;
@@ -75,6 +78,7 @@ export function desiredTrack(t: TrackChannel): TrackDesired {
     muted: Boolean(t.muted),
     soloed: Boolean(t.soloed),
     monitor: Boolean(t.monitor),
+    monitorOnly: Boolean(t.monitorOnly),
     splitSequence: Boolean(t.splitSequence),
     cueGain: Number.isFinite(t.cueGain) ? (t.cueGain as number) : 1,
     cueMuted: Boolean(t.cueMuted),
@@ -92,6 +96,7 @@ export function initialTrackControl(t: TrackChannel) {
     muted: d.muted,
     soloed: d.soloed,
     monitor: d.monitor,
+    monitorOnly: d.monitorOnly,
     splitSequence: d.splitSequence,
     cueGain: d.cueGain,
     cueMuted: d.cueMuted,
@@ -99,8 +104,8 @@ export function initialTrackControl(t: TrackChannel) {
   };
 }
 
-type TrackField = 'gain' | 'pan' | 'muted' | 'soloed' | 'monitor' | 'splitSequence' | 'cueGain' | 'cueMuted' | 'bus';
-const TRACK_FIELDS: readonly TrackField[] = ['gain', 'pan', 'muted', 'soloed', 'monitor', 'splitSequence', 'cueGain', 'cueMuted', 'bus'];
+type TrackField = 'gain' | 'pan' | 'muted' | 'soloed' | 'monitor' | 'monitorOnly' | 'splitSequence' | 'cueGain' | 'cueMuted' | 'bus';
+const TRACK_FIELDS: readonly TrackField[] = ['gain', 'pan', 'muted', 'soloed', 'monitor', 'monitorOnly', 'splitSequence', 'cueGain', 'cueMuted', 'bus'];
 
 const sameGain = (a: number, b: number) => Math.abs(a - b) <= GAIN_TOLERANCE;
 
@@ -261,6 +266,7 @@ export function findTrackMismatches(desired: readonly TrackDesired[], actual: re
     if (a.muted !== d.muted) fields.push('muted');
     if (a.soloed !== d.soloed) fields.push('soloed');
     if (Boolean(a.monitor) !== d.monitor) fields.push('monitor');
+    if (Boolean(a.monitorOnly) !== d.monitorOnly) fields.push('monitorOnly');
     if (a.splitSequence !== undefined && a.splitSequence !== d.splitSequence) fields.push('splitSequence');
     if (a.cueGain !== undefined && !sameGain(a.cueGain, d.cueGain)) fields.push('cueGain');
     if (a.cueMuted !== undefined && a.cueMuted !== d.cueMuted) fields.push('cueMuted');
