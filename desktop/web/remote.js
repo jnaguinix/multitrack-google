@@ -50,6 +50,43 @@
     return 'none';
   }
   // </resumeAction>
+  // <sessionRecovery>
+  // Qué hacer cuando /session/{role} devuelve 401/403 (p. ej. el navegador móvil descartó la cookie al suspender)
+  // y el cliente intentó re-emparejar una sola vez con el enlace que abrió esta pestaña.
+  function sessionRecovery({ repair }) {
+    if (repair === 'paired') return { action: 'continue', message: '' };
+    if (repair === 'full') {
+      return {
+        action: 'ended',
+        message: 'El portátil no admite más dispositivos en este momento. Libera un cupo y vuelve a abrir el enlace.',
+      };
+    }
+    return { action: 'ended', message: 'Sesión terminada. Abre de nuevo el enlace del portátil.' };
+  }
+  // </sessionRecovery>
+  const PAIR_STORAGE_KEY = 'omnitracks_pair_' + role;
+  function readStoredToken() {
+    for (const store of [sessionStorage, localStorage]) {
+      try {
+        const saved = store.getItem(PAIR_STORAGE_KEY);
+        if (saved) return saved;
+      } catch {
+        // catch-ok: modo privado o almacenamiento restringido en el navegador móvil
+      }
+    }
+    return '';
+  }
+  function saveStoredToken(value) {
+    for (const store of [sessionStorage, localStorage]) {
+      try {
+        if (value) store.setItem(PAIR_STORAGE_KEY, value);
+        else store.removeItem(PAIR_STORAGE_KEY);
+      } catch {
+        // catch-ok: modo privado o almacenamiento restringido en el navegador móvil
+      }
+    }
+  }
+  let pairingToken = token || readStoredToken();
   let state = {};
   let controls = [];
   let clock = null;
@@ -473,19 +510,46 @@
     if ('clock' in changes || 'currentSong' in changes) renderPlayState();
   }
 
+  async function tryRepair() {
+    if (!pairingToken) return 'no-token';
+    const response = await fetch(sessionUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: pairingToken }),
+      cache: 'no-store',
+    });
+    if (response.ok) return 'paired';
+    if (response.status === 503) return 'full';
+    if (response.status === 401 || response.status === 403 || response.status === 429) {
+      pairingToken = '';
+      saveStoredToken('');
+      return 'rejected';
+    }
+    throw new Error('repair unavailable');
+  }
+
   async function connect() {
     const seq = ++connectSeq;
     try {
-      const session = await fetch(sessionUrl, { cache: 'no-store' });
+      const session = await fetch(sessionUrl, { cache: 'no-store', credentials: 'same-origin' });
       if (seq !== connectSeq) return; // otra conexión más reciente tomó el relevo
       if (session.status === 401 || session.status === 403) {
-        stopped = true;
-        connection.textContent = 'Sesión terminada. Abre de nuevo el enlace del portátil.';
-        return;
+        const repair = await tryRepair();
+        if (seq !== connectSeq) return;
+        const recovery = sessionRecovery({ repair });
+        if (recovery.action !== 'continue') {
+          stopped = true;
+          connection.textContent = recovery.message;
+          return;
+        }
+      } else if (!session.ok) {
+        throw new Error('session unavailable');
       }
-      if (!session.ok) throw new Error('session unavailable');
-      socket = new WebSocket('ws://' + location.host + '/ws/' + role);
-      socket.onopen = () => {
+      const ws = new WebSocket('ws://' + location.host + '/ws/' + role);
+      socket = ws;
+      ws.onopen = () => {
+        if (seq !== connectSeq || ws !== socket) return;
         connected = true;
         openedAt = Date.now();
         lastMessageAt = openedAt;
@@ -493,11 +557,13 @@
         retryMs = 500;
         connection.textContent = '';
       };
-      socket.onmessage = (event) => {
+      ws.onmessage = (event) => {
+        if (seq !== connectSeq || ws !== socket) return;
         lastMessageAt = Date.now();
         apply(JSON.parse(event.data));
       };
-      socket.onclose = async (event) => {
+      ws.onclose = async (event) => {
+        if (seq !== connectSeq || ws !== socket) return;
         if (clock) clock = { ...clock, positionSec: position(), playing: false };
         connected = false;
         renderLink();
@@ -507,12 +573,28 @@
         let sessionStatus = null;
         if (event.code === 4403) {
           try {
-            sessionStatus = (await fetch(sessionUrl, { cache: 'no-store' })).status;
+            sessionStatus = (await fetch(sessionUrl, { cache: 'no-store', credentials: 'same-origin' })).status;
           } catch {
             // catch-ok: sin respuesta del portátil no se sabe si la sesión sigue; closeAction reintenta
           }
+          if (seq !== connectSeq || ws !== socket) return;
         }
         const next = closeAction({ code: event.code, sessionStatus, livedMs: Date.now() - openedAt });
+        if (next.action === 'ended' && pairingToken) {
+          try {
+            const repair = await tryRepair();
+            if (seq !== connectSeq || ws !== socket) return;
+            if (repair === 'paired') {
+              retry('Reconectando…');
+              return;
+            }
+          } catch {
+            // catch-ok: retry() muestra «Sin conexión. Intentando reconectar…» y vuelve a intentarlo
+            if (seq !== connectSeq || ws !== socket) return;
+            retry();
+            return;
+          }
+        }
         if (next.action === 'retry') retry(next.message);
         else {
           stopped = true;
@@ -520,6 +602,7 @@
         }
       };
     } catch {
+      if (seq !== connectSeq) return;
       // catch-ok: retry() muestra «Sin conexión. Intentando reconectar…» y vuelve a intentarlo
       retry();
     }
@@ -577,6 +660,7 @@
       if (token) {
         const response = await fetch(sessionUrl, {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
           cache: 'no-store',
@@ -585,7 +669,15 @@
           connection.textContent = 'El portátil no admite más dispositivos en este momento. Libera un cupo y vuelve a abrir el enlace.';
           return;
         }
-        if (!response.ok) throw new Error('pairing failed');
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403 || response.status === 429) {
+            pairingToken = '';
+            saveStoredToken('');
+          }
+          throw new Error('pairing failed');
+        }
+        pairingToken = token;
+        saveStoredToken(token);
       }
       await connect();
       setInterval(renderClock, 200);

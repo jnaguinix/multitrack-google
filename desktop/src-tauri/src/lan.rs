@@ -30,6 +30,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const SESSION_STALE: Duration = Duration::from_secs(40);
+/// Vigencia de la cookie de sesión en el móvil (12 h): sin `Max-Age`, los navegadores móviles y WebViews
+/// la tratan como cookie efímera y la borran al suspender el teléfono o recargar la pestaña.
+const SESSION_COOKIE_MAX_AGE_SECS: u64 = 12 * 60 * 60;
 const AUTH_REVOKED: u16 = 4403;
 /// Rechazos seguidos (sin un comando válido de por medio) con los que se cierra el socket con 1008.
 const REJECT_LIMIT: u32 = 3;
@@ -549,10 +552,10 @@ async fn styles() -> impl IntoResponse {
 
 fn session_cookie(headers: &HeaderMap, role: Role) -> Option<&str> {
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|value| value.split(';'))
         .find_map(|pair| {
             let (key, value) = pair.trim().split_once('=')?;
             (key == role.cookie() && value.len() == 43).then_some(value)
@@ -630,7 +633,10 @@ async fn pair(
         }
     }
     let id = inner.id();
-    let cookie = format!("{}={key}; Path=/; HttpOnly; SameSite=Strict", role.cookie());
+    let cookie = format!(
+        "{}={key}; Path=/; Max-Age={SESSION_COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Lax",
+        role.cookie()
+    );
     inner.sessions.insert(
         key,
         Session {

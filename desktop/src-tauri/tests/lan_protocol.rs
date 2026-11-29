@@ -490,3 +490,50 @@ async fn non_ascii_text_goes_through_snapshots_and_bad_commands_do_not_break_the
     assert_eq!(seen.len(), 1, "el comando válido llega aunque antes hubo uno inválido con texto no ASCII");
     server.stop().await;
 }
+
+#[tokio::test]
+async fn session_cookie_persists_across_mobile_suspend_and_allows_repair_until_kicked() {
+    let server = start().await;
+    let (addr, token) = pairing(&server, Role::Mixer);
+    let response = post_pair(addr, Role::Mixer, &token).await;
+    assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+    let set_cookie = response
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .expect("debe emitir Set-Cookie");
+    assert!(set_cookie.contains("HttpOnly"), "la cookie debe seguir siendo HttpOnly: {set_cookie}");
+    assert!(
+        set_cookie.contains("Max-Age="),
+        "la cookie necesita Max-Age para que el navegador móvil no la descarte al suspender: {set_cookie}"
+    );
+    assert!(
+        set_cookie.contains("SameSite=Lax"),
+        "la cookie usa SameSite=Lax para sobrevivir al volver desde apps externas o suspensión: {set_cookie}"
+    );
+
+    // Si un WebView móvil aún descartara la cookie al suspender, re-emparejar con el enlace vigente recupera sesión.
+    let repair = post_pair(addr, Role::Mixer, &token).await;
+    assert!(repair.starts_with("HTTP/1.1 204"), "re-emparejar sin cookie debe recuperar la sesión: {repair}");
+    let repaired_cookie = repair
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let origin = format!("http://{addr}");
+    let mut mixer = websocket(addr, Role::Mixer, &repaired_cookie, &origin).await.unwrap();
+    assert_eq!(state(&mut mixer).await["type"], "snapshot");
+
+    // Pero si el portátil expulsa al dispositivo, el enlace viejo ya no puede recuperar la sesión.
+    let device = server.hub.devices().pop().unwrap();
+    assert!(server.hub.kick(device.id));
+    assert!(
+        post_pair(addr, Role::Mixer, &token)
+            .await
+            .starts_with("HTTP/1.1 403"),
+        "tras expulsar, el enlace viejo no debe poder re-emparejar"
+    );
+    server.stop().await;
+}

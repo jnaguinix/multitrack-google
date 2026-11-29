@@ -56,3 +56,20 @@ console.log('remoteClose: OK');
   assert(resumeAction({ event: 'visible', socketState: 3, silentMs: 0, stopped: true }) === 'none', 'sesión terminada: no reconecta');
   assert(/addEventListener\('visibilitychange'/.test(source) && /addEventListener\('online'/.test(source), 'remote.js escucha visibilitychange y online');
 }
+
+// Recuperación automática si el navegador móvil borra la cookie al suspender el teléfono.
+{
+  type RecoveryResult = { action: 'continue' | 'ended'; message: string };
+  type SessionRecovery = (input: { repair: 'paired' | 'full' | 'rejected' | 'no-token' }) => RecoveryResult;
+  const recovery = source.match(/\/\/ <sessionRecovery>([\s\S]*?)\/\/ <\/sessionRecovery>/);
+  assert(recovery !== null, 'remote.js marca la función con <sessionRecovery>…</sessionRecovery>');
+  const sessionRecovery = new Function(`${recovery![1]}\nreturn sessionRecovery;`)() as SessionRecovery;
+  assert(sessionRecovery({ repair: 'paired' }).action === 'continue', 'cookie recuperada con el enlace vigente: sigue conectado');
+  assert(sessionRecovery({ repair: 'rejected' }).action === 'ended', 'enlace revocado o servidor reiniciado: fin de sesión');
+  assert(sessionRecovery({ repair: 'no-token' }).action === 'ended', 'sin enlace guardado: fin de sesión');
+  assert(sessionRecovery({ repair: 'full' }).action === 'ended', 'sin cupos (503): fin con aviso de cupo');
+  assert(sessionRecovery({ repair: 'full' }).message.includes('cupo'), '503 avisa de falta de cupo');
+  assert(!/fetch\(sessionUrl,\s*\{\s*cache:\s*'no-store'\s*\}\)/.test(source), 'toda consulta a /session incluye credentials same-origin');
+  assert(/credentials:\s*'same-origin'/.test(source), 'remote.js envía credenciales same-origin explícitamente');
+  assert(/ws !== socket/.test(source), 'los eventos de un socket viejo no pisan la reconexión activa');
+}
