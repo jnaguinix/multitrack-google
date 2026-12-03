@@ -1,11 +1,14 @@
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$PublicKeyFile
+    [string]$PublicKeyFile = (Join-Path $PSScriptRoot 'updater-pubkey.txt'),
+    [string]$Notes = ''
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     throw 'Define TAURI_SIGNING_PRIVATE_KEY antes de generar una versión publicable.'
+}
+if (-not (Test-Path -LiteralPath $PublicKeyFile)) {
+    throw "No se encontró el archivo de clave pública: $PublicKeyFile"
 }
 
 $publicKey = (Get-Content -Raw -LiteralPath $PublicKeyFile).Trim()
@@ -49,15 +52,20 @@ try {
     $outputDir = Join-Path $targetDir "$target/release/desktop-release/$tag"
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
     Copy-Item -LiteralPath ($signedSetups[0].FullName -replace '\.sig$', '') -Destination (Join-Path $outputDir $installer)
-    @{
+    $pubDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $releaseNotes = if ($Notes.Trim()) { $Notes.Trim() } else { "Actualizacion de OmniTracks v$version" }
+    $latestJson = @{
         version = $version
+        notes = $releaseNotes
+        pub_date = $pubDate
         platforms = @{
             'windows-x86_64' = @{
                 signature = $signature
                 url = "$releaseBase/download/$tag/$installer"
             }
         }
-    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outputDir 'latest.json') -Encoding ASCII
+    } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText((Join-Path $outputDir 'latest.json'), $latestJson, [System.Text.UTF8Encoding]::new($false))
     Write-Output "Archivos listos para publicar en $tag desde $outputDir"
 } finally {
     Remove-Item -LiteralPath $configPath, $buildConfig.FullName -ErrorAction SilentlyContinue
