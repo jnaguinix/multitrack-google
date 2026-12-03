@@ -13,13 +13,16 @@ use super::types::{LevelPair, MetersSnapshotDto, PlaybackStateSnapshot, TrackCon
 use super::PlaybackEngine;
 
 impl PlaybackEngine {
+    /// Libera el stream de salida actual (p. ej. antes de abrir un tono de prueba exclusivo en ASIO).
+    pub async fn release_stream(&self) {
+        let mut stream_guard = self.stream.lock().await;
+        *stream_guard = None;
+        self.stream_rate.store(0, Ordering::SeqCst);
+        *self.open_device.lock().unwrap() = None;
+    }
+
     pub async fn reopen_stream(&self, engine_state: &AudioEngineState) -> Result<(), String> {
-        {
-            let mut stream_guard = self.stream.lock().await;
-            *stream_guard = None;
-            self.stream_rate.store(0, Ordering::SeqCst);
-            *self.open_device.lock().unwrap() = None;
-        }
+        self.release_stream().await;
         // La marca de desconexión se baja solo cuando la salida se abre (dentro de `ensure_stream`): si el dispositivo
         // sigue ausente y esto falla, el aviso debe seguir puesto (plan 5.3).
         self.ensure_stream(engine_state).await?;
@@ -27,11 +30,15 @@ impl PlaybackEngine {
         Ok(())
     }
 
-    /// Antes de guardar unos ajustes nuevos: `Ok(true)` si cambian el dispositivo respecto al abierto (hay que reabrir
-    /// la salida), `Ok(false)` si no, y error si el cambio llega con el motor sonando (no se cambia de salida a mitad
-    /// de la canción: el click y la guía saltarían a otra salida; se rechaza sin guardar nada).
-    pub fn check_device_change(&self, requested_name: Option<&str>) -> Result<bool, String> {
-        let pending = crate::audio::output::device_change_needs_reopen(self.open_device.lock().unwrap().as_ref(), requested_name);
+    /// Antes de guardar unos ajustes nuevos: `Ok(true)` si cambian el controlador o dispositivo respecto al abierto
+    /// (hay que reabrir la salida), `Ok(false)` si no, y error si el cambio llega con el motor sonando (no se cambia
+    /// de salida a mitad de la canción: el click y la guía saltarían a otra salida; se rechaza sin guardar nada).
+    pub fn check_device_change(&self, requested_host: &str, requested_name: Option<&str>) -> Result<bool, String> {
+        let pending = crate::audio::output::device_change_needs_reopen(
+            self.open_device.lock().unwrap().as_ref(),
+            requested_host,
+            requested_name,
+        );
         if pending && self.is_playing.load(Ordering::SeqCst) {
             return Err("Detén la reproducción para cambiar de dispositivo de audio.".to_string());
         }
@@ -298,7 +305,13 @@ impl PlaybackEngine {
                     muted: trk.muted.load(Ordering::Relaxed),
                     soloed: trk.soloed.load(Ordering::Relaxed),
                     bus: TrackBus::from_u8(trk.bus.load(Ordering::Relaxed)).name().to_string(),
+                    category: crate::audio::instrument_routing::RouteCategory::from_u8(
+                        trk.category.load(Ordering::Relaxed),
+                    )
+                    .id()
+                    .to_string(),
                     monitor: trk.monitor.load(Ordering::Relaxed),
+                    monitor_only: trk.monitor_only.load(Ordering::Relaxed),
                     split_sequence: trk.split.load(Ordering::Relaxed),
                     cue_gain: f32::from_bits(trk.cue_gain.load(Ordering::Relaxed)),
                     cue_muted: trk.cue_muted.load(Ordering::Relaxed),

@@ -2,6 +2,7 @@ import { logAsyncError } from '../utils/asyncErrors';
 import { audioEngine as defaultAudioEngine } from '../audio/audioEngine';
 import { SongProject, QuantizeMode, SongSection, PadHarmony, PadStyle } from '../types/project';
 import { DEFAULT_PAD_GAIN, isPadOnlySong } from '../utils/padSong';
+import { toggleTrackMonitor, toggleTrackMonitorOnly } from '../utils/trackMonitorMode';
 
 interface UseMixerActionsDeps {
   audioEngine?: typeof defaultAudioEngine;
@@ -97,7 +98,14 @@ export function useMixerActions({
   const handleToggleTrackMonitor = (trackId: string) => {
     updateCurrentProject((p) => ({
       ...p,
-      tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, monitor: !t.monitor } : t)),
+      tracks: p.tracks.map((t) => (t.id === trackId ? toggleTrackMonitor(t) : t)),
+    }));
+  };
+
+  const handleToggleTrackMonitorOnly = (trackId: string) => {
+    updateCurrentProject((p) => ({
+      ...p,
+      tracks: p.tracks.map((t) => (t.id === trackId ? toggleTrackMonitorOnly(t) : t)),
     }));
   };
 
@@ -202,6 +210,7 @@ export function useMixerActions({
     handleToggleTrackMute,
     handleToggleTrackSolo,
     handleToggleTrackMonitor,
+    handleToggleTrackMonitorOnly,
     handleChangeMonitorGain,
     handleChangeTrackCueGain,
     handleToggleTrackCueMute,

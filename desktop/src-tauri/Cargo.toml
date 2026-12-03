@@ -4,7 +4,8 @@ version = "0.3.0"
 edition = "2021"
 
 [features]
-default = ["shell"]
+default = ["shell", "asio"]
+asio = ["cpal/asio"]
 shell = ["dep:tauri", "dep:tauri-build", "dep:if-addrs", "dep:tauri-plugin-updater", "dep:tauri-plugin-dialog"]
 custom-protocol = ["tauri/custom-protocol"]
 

@@ -108,6 +108,9 @@ pub struct LibraryTrack {
     /// «Aur.»: la pista también se oye en los auriculares.
     #[serde(default)]
     pub monitor: Option<bool>,
+    /// «Int.»: la pista suena únicamente en los auriculares y no sale al público.
+    #[serde(default)]
+    pub monitor_only: Option<bool>,
     /// Secuencia dividida (canal izquierdo = click y guía, derecho = instrumentos).
     #[serde(default)]
     pub split_sequence: Option<bool>,

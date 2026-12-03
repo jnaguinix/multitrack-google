@@ -1,10 +1,10 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { logAsyncError } from '../../src/utils/asyncErrors';
-import { chooseSelectedDevice, resolveActiveDevice } from './deviceSelection';
+import { chooseSelectedDevice, chooseSelectedHost, resolveActiveDevice } from './deviceSelection';
 import { AudioRoutingPanel } from './AudioRoutingPanel';
 import { AudioDiagnostics, type AudioStreamStatsSnapshot } from './AudioDiagnostics';
-import { Sliders, Volume2, RefreshCw, Play } from 'lucide-react';
+import { Sliders, Volume2, RefreshCw } from 'lucide-react';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../../src/components/ui/Dialog';
 import { loadAllProjectsFromDb } from '../../src/storage/projectDb';
 import { SongProject } from '../../src/types/project';
@@ -61,7 +61,7 @@ interface PlaybackStateSnapshot {
   masterGain?: number;
   cueMasterGain?: number;
   /** El dispositivo que el motor tiene REALMENTE abierto (no el elegido en la lista). */
-  openDevice?: { name: string; sampleRate: number; channels: number } | null;
+  openDevice?: { host?: string; name: string; sampleRate: number; channels: number } | null;
 }
 
 interface TestToneResult {
@@ -86,8 +86,8 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [selectedHost, setSelectedHost] = useState('WASAPI');
   const [selectedDeviceName, setSelectedDeviceName] = useState<string>('');
-  const [selectedChannel, setSelectedChannel] = useState<number>(0);
-  const [isPlayingTestTone, setIsPlayingTestTone] = useState(false);
+  const [testingChannel, setTestingChannel] = useState<number | null>(null);
+  const testRunIdRef = useRef(0);
   const [savingNotice, setSavingNotice] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -132,7 +132,9 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
     maxCallbackDurationUs: 0,
   });
   const activeDevice = resolveActiveDevice(selectedDeviceName, devices);
-  // El dispositivo guardado no está conectado: se conserva (no se sustituye por el predeterminado) y se avisa.
+  // El dispositivo o controlador guardado que no está disponible se conserva (no se pisa) y se avisa.
+  const savedHostMissing =
+    Boolean(selectedHost) && !hosts.some((h) => h.toLowerCase() === selectedHost.toLowerCase());
   const savedDeviceMissing = Boolean(selectedDeviceName) && !devices.some((d) => d.name === selectedDeviceName);
 
   const loadAudioConfig = async () => {
@@ -140,9 +142,8 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
     setIsLoading(true);
     setStatusNotice('');
     try {
-      const [availableHosts, availableDevices, savedConfig] = await Promise.all([
+      const [availableHosts, savedConfig] = await Promise.all([
         invoke<string[]>('audio_list_hosts').catch(() => ['WASAPI']),
-        invoke<AudioDeviceInfo[]>('audio_list_devices', { host: selectedHost }).catch(() => []),
         invoke<AudioSettings>('audio_get_config').catch(() => ({
           host: 'WASAPI',
           deviceName: null,
@@ -153,6 +154,15 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
       ]);
 
       setHosts(availableHosts);
+      const { host: effectiveHost, missing: hostMissing } = chooseSelectedHost(
+        savedConfig.host,
+        availableHosts
+      );
+      setSelectedHost(effectiveHost);
+
+      const availableDevices = hostMissing
+        ? []
+        : await invoke<AudioDeviceInfo[]>('audio_list_devices', { host: effectiveHost }).catch(() => []);
       setDevices(availableDevices);
 
       try {
@@ -163,10 +173,6 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
       }
 
       setSelectedDeviceName(chooseSelectedDevice(savedConfig.deviceName, availableDevices).name);
-
-      if (typeof savedConfig.testChannel === 'number') {
-        setSelectedChannel(savedConfig.testChannel);
-      }
     } catch (err) {
       setStatusNotice('Error al consultar dispositivos de audio.');
       console.warn('Audio settings load error:', err);
@@ -177,21 +183,34 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
 
   const handleHostChange = async (hostName: string) => {
     setSelectedHost(hostName);
+    setStatusNotice('');
     if (!invoke) return;
+    const missing = !hosts.some((h) => h.toLowerCase() === hostName.toLowerCase());
+    if (missing) {
+      setDevices([]);
+      setSelectedDeviceName('');
+      return;
+    }
     try {
       const devList = await invoke<AudioDeviceInfo[]>('audio_list_devices', { host: hostName });
       setDevices(devList);
       const def = devList.find((d) => d.isDefault) || devList[0];
-      if (def) setSelectedDeviceName(def.name);
+      setSelectedDeviceName(def ? def.name : '');
+      if (devList.length === 0) {
+        setStatusNotice(
+          `No se detectó ninguna interfaz en modo ${hostName}. Conecta tu interfaz USB con su driver instalado o elige WASAPI.`
+        );
+      }
     } catch (err) {
       logAsyncError('listar los dispositivos de audio')(err);
+      setDevices([]);
+      setSelectedDeviceName('');
       setStatusNotice(`No se pudieron listar los dispositivos de ${hostName}.`);
     }
   };
 
   const handleDeviceChange = (deviceName: string) => {
     setSelectedDeviceName(deviceName);
-    setSelectedChannel(0);
   };
 
   useEffect(() => {
@@ -216,32 +235,76 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
     }
     return () => {
       if (timer) clearInterval(timer);
+      testRunIdRef.current += 1;
+      setTestingChannel(null);
     };
   }, [isOpen]);
 
-  const handleTestTone = async (channel: number = selectedChannel) => {
-    if (!invoke || !activeDevice) return;
-    setSelectedChannel(channel);
-    setIsPlayingTestTone(true);
-    setStatusNotice(`Tono 440 Hz en Salida ${channel + 1}...`);
+  const waitMs = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+  /**
+   * Prueba una salida física:
+   * - Mono `[ch]`: tono de 440 Hz durante 1 s en esa salida.
+   * - Estéreo `[chL, chR]`: barrido automático Izquierda (440 Hz, 600 ms) → Derecha (523 Hz, 600 ms).
+   */
+  const handleTestOutput = async (channels: number[]) => {
+    if (!invoke || !activeDevice || channels.length === 0) return;
+    const runId = ++testRunIdRef.current;
 
     try {
-      await invoke<TestToneResult>('audio_test_tone', {
-        deviceName: activeDevice.name,
-        channel,
-        frequency: 440.0,
-        durationMs: 1200,
-      });
-
-      void pollStats();
-
-      setTimeout(() => {
-        setIsPlayingTestTone(false);
-        setStatusNotice(`Tono completado en Salida ${channel + 1}.`);
+      if (channels.length >= 2) {
+        const [chL, chR] = channels;
+        setTestingChannel(chL);
+        setStatusNotice(`Probando Salida ${chL + 1} (Izq., 440 Hz)...`);
+        await invoke<TestToneResult>('audio_test_tone', {
+          host: selectedHost,
+          deviceName: activeDevice.name,
+          channel: chL,
+          frequency: 440.0,
+          durationMs: 600,
+        });
         void pollStats();
-      }, 1250);
+        await waitMs(700);
+        if (testRunIdRef.current !== runId) return;
+
+        setTestingChannel(chR);
+        setStatusNotice(`Probando Salida ${chR + 1} (Der., 523 Hz)...`);
+        await invoke<TestToneResult>('audio_test_tone', {
+          host: selectedHost,
+          deviceName: activeDevice.name,
+          channel: chR,
+          frequency: 523.25,
+          durationMs: 600,
+        });
+        void pollStats();
+        await waitMs(650);
+        if (testRunIdRef.current !== runId) return;
+
+        setTestingChannel(null);
+        setStatusNotice(`Barrido completado en Salida ${chL + 1}–${chR + 1}.`);
+        void pollStats();
+      } else {
+        const ch = channels[0];
+        setTestingChannel(ch);
+        setStatusNotice(`Probando Salida ${ch + 1} (440 Hz)...`);
+        await invoke<TestToneResult>('audio_test_tone', {
+          host: selectedHost,
+          deviceName: activeDevice.name,
+          channel: ch,
+          frequency: 440.0,
+          durationMs: 1000,
+        });
+        void pollStats();
+        await waitMs(1050);
+        if (testRunIdRef.current !== runId) return;
+
+        setTestingChannel(null);
+        setStatusNotice(`Tono completado en Salida ${ch + 1}.`);
+        void pollStats();
+      }
     } catch (err) {
-      setIsPlayingTestTone(false);
+      if (testRunIdRef.current !== runId) return;
+      setTestingChannel(null);
       setStatusNotice(`Fallo al reproducir tono: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
@@ -257,8 +320,8 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
         // Una salida a menos de 44,1 kHz (formato de teléfono de unos auriculares con micrófono) no es una frecuencia
         // de trabajo: se deja vacío y el motor usa 48 kHz.
         sampleRate: activeDevice && activeDevice.defaultSampleRate >= MIN_WORK_SAMPLE_RATE ? activeDevice.defaultSampleRate : null,
-        bufferSize: activeDevice?.minBufferSize ?? null,
-        testChannel: selectedChannel,
+        bufferSize: null,
+        testChannel: 0,
       };
 
       await invoke('audio_set_config', { settings: settingsToSave });
@@ -294,12 +357,15 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
           <DialogBody className="space-y-3">
         {/* 2. Dispositivo, en una sola fila: driver (estrecho), dispositivo (ancho) y refrescar */}
         <div className="flex items-center gap-2">
-          <div className="w-24 shrink-0">
+          <div className="w-28 shrink-0">
             <select
               value={selectedHost}
               onChange={(e) => void handleHostChange(e.target.value)}
               className="w-full bg-studio-strip border border-studio-line rounded-lg px-2.5 py-1.5 text-xs text-neutral-200 focus:outline-none focus:border-neutral-500 cursor-pointer"
             >
+              {savedHostMissing && (
+                <option value={selectedHost}>{selectedHost} (no disponible)</option>
+              )}
               {hosts.map((h) => (
                 <option key={h} value={h}>
                   {h}
@@ -334,6 +400,12 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
         </div>
 
         {/* 3. Resumen del dispositivo, en una sola línea de texto pequeño */}
+        {savedHostMissing && (
+          <p className="text-xs text-amber-400">
+            El controlador «{selectedHost}» no está disponible en este equipo o compilación. Elige «WASAPI» para usar el
+            audio de Windows o abre una compilación con soporte ASIO.
+          </p>
+        )}
         {savedDeviceMissing && (
           <p className="text-xs text-amber-400">
             «{selectedDeviceName}» no está conectado. Se conserva como dispositivo guardado: conéctalo y pulsa «Refrescar», o
@@ -347,14 +419,20 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
         )}
         {playbackState?.openDevice && (
           <div className="text-[11px] text-neutral-400 font-mono">
-            Abierto ahora: {playbackState.openDevice.name} · {playbackState.openDevice.sampleRate.toLocaleString('es-ES')} Hz ·{' '}
+            Abierto ahora: {playbackState.openDevice.host ? `${playbackState.openDevice.host} · ` : ''}
+            {playbackState.openDevice.name} · {playbackState.openDevice.sampleRate.toLocaleString('es-ES')} Hz ·{' '}
             {playbackState.openDevice.channels} {playbackState.openDevice.channels === 1 ? 'salida' : 'salidas'}
           </div>
         )}
-        {playbackState?.openDevice && activeDevice && playbackState.openDevice.name !== activeDevice.name && (
+        {playbackState?.openDevice &&
+          activeDevice &&
+          (playbackState.openDevice.name !== activeDevice.name ||
+            (playbackState.openDevice.host &&
+              playbackState.openDevice.host.toLowerCase() !== selectedHost.toLowerCase())) && (
           <div role="alert" className="text-[12px] text-amber-400">
-            El motor está usando «{playbackState.openDevice.name}», no «{activeDevice.name}». Con el audio detenido, pulsa Guardar para
-            cambiar de dispositivo.{playbackState.isPlaying ? ' Ahora suena algo: detén la reproducción primero.' : ''}
+            El motor está usando «{playbackState.openDevice.name}» ({playbackState.openDevice.host || 'WASAPI'}), no «
+            {activeDevice.name}» ({selectedHost}). Con el audio detenido, pulsa Guardar para cambiar de dispositivo.
+            {playbackState.isPlaying ? ' Ahora suena algo: detén la reproducción primero.' : ''}
           </div>
         )}
         {activeDevice && activeDevice.defaultSampleRate < MIN_WORK_SAMPLE_RATE && (
@@ -365,45 +443,22 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
           </div>
         )}
 
-        {/* 4. Ruteo de salidas: se propone según los canales independientes del dispositivo y se guarda por dispositivo */}
+        {/* 4. Ruteo de salidas: modular por instrumento, adaptado a los canales reales del dispositivo */}
         {activeDevice && (
           <AudioRoutingPanel
             invoke={invoke}
+            host={selectedHost}
             deviceName={activeDevice.name}
             isPlaying={Boolean(playbackState?.isPlaying)}
-            onTestChannel={(ch) => void handleTestTone(ch)}
-            testingChannel={isPlayingTestTone ? selectedChannel : null}
+            onTestOutput={(channels) => void handleTestOutput(channels)}
+            testingChannel={testingChannel}
           />
         )}
 
-        {/* 5. Prueba de salida: en la misma fila, selector de canal y botón «Probar» */}
-        {activeDevice && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <span className="text-xs text-neutral-400 shrink-0">Prueba de salida:</span>
-            <select
-              value={selectedChannel}
-              onChange={(e) => setSelectedChannel(Number(e.target.value))}
-              className="bg-studio-strip border border-studio-line rounded-lg px-2.5 py-1 text-xs text-neutral-200 focus:outline-none focus:border-neutral-500 cursor-pointer"
-            >
-              {Array.from({ length: activeDevice.channels }).map((_, idx) => (
-                <option key={idx} value={idx}>
-                  Salida {idx + 1} ({idx === 0 ? 'Left' : idx === 1 ? 'Right' : `Canal ${idx + 1}`})
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleTestTone(selectedChannel)}
-              disabled={isPlayingTestTone}
-              className="px-3 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors shrink-0"
-            >
-              <Play size={11} className={isPlayingTestTone ? 'animate-pulse text-amber-400' : ''} />
-              <span>{isPlayingTestTone ? 'Probando...' : 'Probar'}</span>
-            </button>
-            {statusNotice && (
-              <span className="text-[11px] text-neutral-400 truncate flex-1">{statusNotice}</span>
-            )}
-          </div>
+        {statusNotice && (
+          <p className="text-[11px] text-neutral-400" role="status">
+            {statusNotice}
+          </p>
         )}
 
         {/* 6. Sección plegable «Diagnóstico», cerrada por defecto */}

@@ -1085,10 +1085,12 @@
                 muted: Arc::new(AtomicBool::new(false)),
                 soloed: Arc::new(AtomicBool::new(false)),
                 monitor: Arc::new(AtomicBool::new(false)),
+                monitor_only: Arc::new(AtomicBool::new(false)),
                 split: Arc::new(AtomicBool::new(false)),
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
                 bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+                category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
                 consumer: Arc::new(std::sync::Mutex::new(cons)),
                 stop_signal: Arc::new(AtomicBool::new(false)),
                 seek_request: Arc::new(AtomicI64::new(-1)),
@@ -1111,10 +1113,12 @@
                 muted: Arc::clone(&t.muted),
                 soloed: Arc::clone(&t.soloed),
                 monitor: Arc::clone(&t.monitor),
+                monitor_only: Arc::clone(&t.monitor_only),
                 split: Arc::clone(&t.split),
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
                 bus: Arc::clone(&t.bus),
+                category: Arc::clone(&t.category),
                 meter: Arc::clone(&t.meter),
                 eof: Arc::clone(&t.eof),
                 flush_done: Arc::clone(&t.flush_done),
@@ -2238,6 +2242,165 @@
     }
 
     #[tokio::test]
+    async fn test_monitor_only_suena_solo_en_auriculares_y_nunca_en_main() {
+        for (n, cue_out) in [(2usize, 0usize), (4, 3)] {
+            let music_outs: &[usize] = if n == 2 { &[1] } else { &[0, 1] };
+            let engine = solo_monitor(&format!("mon_only_{n}"), &proponer_ruteo(n as u16)).await;
+            // Activar «Int.» (solo auriculares): debe sonar en Monitor y quedar en 0 exacto en Main.
+            engine.set_track_monitor_only("musica", true).await;
+            asentar_picos(&engine, n);
+            let _ = engine.take_meters();
+            let p = picos_por_canal(&engine, n, 80);
+            let meters = engine.take_meters();
+            assert!(p[cue_out] > 1e-3, "con {n} salidas, «Int.» debe sonar en auriculares: {p:?}");
+            for &m in music_outs {
+                assert_eq!(p[m], 0.0, "con {n} salidas, «Int.» no debe colarse en la salida de sala {m}: {p:?}");
+            }
+            if n == 4 {
+                assert_eq!(p[2], 0.0, "con 4 salidas, «Int.» no va por el canal del click: {p:?}");
+            }
+            assert_eq!(meters.main.l, 0.0, "el medidor de Main debe quedar en 0");
+            assert_eq!(meters.main.r, 0.0, "el medidor de Main R debe quedar en 0");
+            assert!(meters.monitor.l > 1e-3, "el medidor de Monitor debe mostrar la pista interna: {meters:?}");
+
+            // Mute silencia también «Int.».
+            engine.set_track_controls("musica", None, None, Some(true), None, None).await;
+            asentar_picos(&engine, n);
+            let m = picos_por_canal(&engine, n, 40);
+            assert_eq!(m[cue_out], 0.0, "en mute, «Int.» queda en silencio: {m:?}");
+
+            // Quitar mute y apagar «Int.» devuelve la pista a la sala y la quita de auriculares.
+            engine.set_track_controls("musica", None, None, Some(false), None, None).await;
+            engine.set_track_monitor_only("musica", false).await;
+            asentar_picos(&engine, n);
+            let fin = picos_por_canal(&engine, n, 80);
+            assert_eq!(fin[cue_out], 0.0, "al apagar «Int.» deja de salir por auriculares: {fin:?}");
+            assert!(fin[music_outs[0]] > 1e-3, "al apagar «Int.» vuelve a salir por la sala: {fin:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_monitor_only_viaja_desde_la_carga_y_se_informa_en_el_estado() {
+        let dir = escribir_cache_lr("mon_only_carga", &[("stem-01", 48_000, 8_000, 8_000)]);
+        let engine = PlaybackEngine::new(Arc::new(AudioStreamStats::default()));
+        engine.routing.store(&RouteTable::from_config(&proponer_ruteo(2)));
+        let mut ctl = control_inicial("stem-01", 1.0, 0, false, "main");
+        ctl.monitor_only = Some(true);
+        engine
+            .load_project_with_controls(dir.as_path(), "mon_only_carga", 48_000, None, None, None, None, Some(vec![ctl]))
+            .await
+            .unwrap();
+        let snap = engine.get_playback_state();
+        assert_eq!(snap.track_controls.len(), 1);
+        assert!(snap.track_controls[0].monitor_only, "el estado debe informar monitorOnly=true");
+        engine.is_playing.store(true, Ordering::SeqCst);
+        let p = picos_por_canal(&engine, 2, 80);
+        assert!(p[0] > 1e-3, "desde el primer bloque suena en auriculares: {p:?}");
+        assert_eq!(p[1], 0.0, "nunca se cuela a la sala al arrancar: {p:?}");
+    }
+
+    #[tokio::test]
+    async fn test_ruteo_por_instrumentos_umc404hd_en_tiempo_real_y_cero_asignaciones() {
+        use crate::audio::instrument_routing::{
+            CategoryRouteTable, InstrumentRoutingConfig, OutputBlock, RouteCategory,
+        };
+
+        let dir = escribir_cache_lr(
+            "umc404_cat",
+            &[
+                ("piano", 288_000, 10_000, 2_000),  // estéreo asimétrico L != R
+                ("bajo", 288_000, 8_000, 4_000),    // estéreo -> downmix mono en Salida 3
+                ("organo", 288_000, 0, 6_000),      // no asignado explícito -> RestoMusica en Salida 1–2
+                ("click", 288_000, 12_000, 12_000), // Click -> Salida 4
+            ],
+        );
+        let engine = motor_de_prueba();
+        let cfg = InstrumentRoutingConfig {
+            channels: 4,
+            blocks: vec![
+                OutputBlock::stereo(0, 1, &[RouteCategory::Piano, RouteCategory::RestoMusica]),
+                OutputBlock::mono(2, &[RouteCategory::Bajo, RouteCategory::Bateria]),
+                OutputBlock::mono(3, &[RouteCategory::Click, RouteCategory::Guia, RouteCategory::Monitor]),
+            ],
+            allow_mixed: false,
+            custom: true,
+            active_profile_id: Some("umc404hd".to_string()),
+        };
+        engine.category_routing.store(&CategoryRouteTable::from_config(&cfg));
+        engine.category_routing_active.store(true, Ordering::Release);
+
+        let mut c_piano = control_inicial("piano", 1.0, 0, false, "main");
+        c_piano.category = Some("piano".to_string());
+        let mut c_bajo = control_inicial("bajo", 1.0, 0, false, "main");
+        c_bajo.category = Some("bajo".to_string());
+        let mut c_organo = control_inicial("organo", 1.0, 0, false, "main");
+        c_organo.category = Some("organo".to_string());
+        let mut c_click = control_inicial("click", 1.0, 0, false, "click");
+        c_click.category = Some("click".to_string());
+
+        engine
+            .load_project_with_controls(
+                dir.as_path(),
+                "umc404_cat",
+                48_000,
+                None,
+                None,
+                None,
+                None,
+                Some(vec![c_piano, c_bajo, c_organo, c_click]),
+            )
+            .await
+            .unwrap();
+        engine.is_playing.store(true, Ordering::SeqCst);
+
+        // Esperar llenado y calentar primer bloque (crea BlockMixer fuera de la medición de allocs).
+        let _ = picos_por_canal(&engine, 4, 20);
+        let mut buf = vec![0.0f32; 512 * 4];
+        let allocs = crate::alloc_probe::count_allocs(|| {
+            engine.simulate_callback_block(&mut buf, 4);
+        });
+        assert_eq!(allocs, 0, "el ruteo por instrumento en BlockMixer::process debe hacer 0 asignaciones");
+
+        // Mute a todos menos Bajo: debe sonar SOLO en Salida 3 (índice 2) en mono compensado.
+        engine.set_track_controls("piano", None, None, Some(true), None, None).await;
+        engine.set_track_controls("organo", None, None, Some(true), None, None).await;
+        engine.set_track_controls("click", None, None, Some(true), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_bajo = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_bajo[0], 0.0, "Bajo no debe sonar en Salida 1: {solo_bajo:?}");
+        assert_eq!(solo_bajo[1], 0.0, "Bajo no debe sonar en Salida 2: {solo_bajo:?}");
+        assert!(solo_bajo[2] > 1e-3, "Bajo debe sonar en Salida 3 (Mono): {solo_bajo:?}");
+        assert_eq!(solo_bajo[3], 0.0, "Bajo no debe colarse en Salida 4 (Click): {solo_bajo:?}");
+
+        // Activar Int. en Bajo: sale de Salida 3 y pasa exclusivamente a Salida 4 (Monitor).
+        engine.set_track_monitor_only("bajo", true).await;
+        asentar_picos(&engine, 4);
+        let bajo_int = picos_por_canal(&engine, 4, 60);
+        assert_eq!(bajo_int[2], 0.0, "Bajo en Int. deja de salir a Salida 3: {bajo_int:?}");
+        assert!(bajo_int[3] > 1e-3, "Bajo en Int. suena en Salida 4 (Monitor): {bajo_int:?}");
+
+        // Solo Click activo: únicamente en Salida 4, cero en salidas de música 1, 2 y 3.
+        engine.set_track_controls("bajo", None, None, Some(true), None, None).await;
+        engine.set_track_controls("click", None, None, Some(false), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_click = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_click[0], 0.0);
+        assert_eq!(solo_click[1], 0.0);
+        assert_eq!(solo_click[2], 0.0);
+        assert!(solo_click[3] > 1e-3, "Click debe sonar en Salida 4: {solo_click:?}");
+
+        // Solo Órgano (no listado explícitamente -> RestoMusica -> Salida 1–2 Estéreo, canal R únicamente).
+        engine.set_track_controls("click", None, None, Some(true), None, None).await;
+        engine.set_track_controls("organo", None, None, Some(false), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_organo = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_organo[0], 0.0, "Órgano solo en R debe respetar estéreo L=0: {solo_organo:?}");
+        assert!(solo_organo[1] > 1e-3, "Órgano cae a RestoMusica en Salida 2 (R): {solo_organo:?}");
+        assert_eq!(solo_organo[2], 0.0);
+        assert_eq!(solo_organo[3], 0.0);
+    }
+
+    #[tokio::test]
     async fn test_monitor_respeta_mute_y_el_volumen_general() {
         // 2 salidas: auriculares a la izquierda (0), música a la derecha (1).
         let engine = solo_monitor("mon_mute", &proponer_ruteo(2)).await;
@@ -2771,10 +2934,12 @@
                 muted: Arc::new(AtomicBool::new(false)),
                 soloed: Arc::new(AtomicBool::new(false)),
                 monitor: Arc::new(AtomicBool::new(false)),
+                monitor_only: Arc::new(AtomicBool::new(false)),
                 split: Arc::new(AtomicBool::new(false)),
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
                 bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+                category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
                 consumer: Arc::new(std::sync::Mutex::new(cons)),
                 stop_signal: Arc::new(AtomicBool::new(false)),
                 seek_request: Arc::new(AtomicI64::new(-1)),
@@ -2796,10 +2961,12 @@
                 muted: Arc::clone(&t.muted),
                 soloed: Arc::clone(&t.soloed),
                 monitor: Arc::clone(&t.monitor),
+                monitor_only: Arc::clone(&t.monitor_only),
                 split: Arc::clone(&t.split),
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
                 bus: Arc::clone(&t.bus),
+                category: Arc::clone(&t.category),
                 meter: Arc::clone(&t.meter),
                 eof: Arc::clone(&t.eof),
                 flush_done: Arc::clone(&t.flush_done),
@@ -2932,7 +3099,9 @@
             muted: Some(muted),
             soloed: Some(false),
             bus: Some(bus.to_string()),
+            category: None,
             monitor: Some(false),
+            monitor_only: Some(false),
             split_sequence: Some(false),
             cue_gain: Some(0.5),
             cue_muted: Some(false),
@@ -3033,10 +3202,12 @@
             muted: Arc::new(AtomicBool::new(false)),
             soloed: Arc::new(AtomicBool::new(false)),
             monitor: Arc::new(AtomicBool::new(false)),
+            monitor_only: Arc::new(AtomicBool::new(false)),
             split: Arc::new(AtomicBool::new(false)),
             cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             cue_muted: Arc::new(AtomicBool::new(false)),
             bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+            category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
             meter: Arc::new(PeakMeter::default()),
             eof: Arc::new(AtomicBool::new(false)),
             flush_done: Arc::new(AtomicU64::new(0)),
@@ -3283,33 +3454,45 @@
 
     // ----- H11: cambiar el dispositivo de audio -----
 
-    fn dispositivo_abierto(pedido: Option<&str>) -> OpenDeviceInfo {
-        OpenDeviceInfo { name: "Realtek".to_string(), sample_rate: 48_000, channels: 2, requested_name: pedido.map(str::to_string) }
+    fn dispositivo_abierto(host: &str, pedido: Option<&str>) -> OpenDeviceInfo {
+        OpenDeviceInfo {
+            host: host.to_string(),
+            name: "Realtek".to_string(),
+            sample_rate: 48_000,
+            channels: 2,
+            requested_host: host.to_string(),
+            requested_name: pedido.map(str::to_string),
+        }
     }
 
     #[test]
     fn test_h11_el_cambio_de_dispositivo_se_detecta_contra_el_abierto() {
         use crate::audio::output::device_change_needs_reopen as cambia;
-        let a = dispositivo_abierto(Some("Realtek"));
-        assert!(!cambia(Some(&a), Some("Realtek")), "el mismo dispositivo no se reabre");
-        assert!(cambia(Some(&a), Some("Jabra")), "otro dispositivo sí");
-        assert!(cambia(Some(&a), None), "pasar a «predeterminado» también es un cambio");
-        let por_defecto = dispositivo_abierto(None);
-        assert!(!cambia(Some(&por_defecto), None));
-        assert!(cambia(Some(&por_defecto), Some("Jabra")));
-        assert!(!cambia(None, Some("Jabra")), "sin salida abierta no hay nada que reabrir");
+        let a = dispositivo_abierto("WASAPI", Some("Realtek"));
+        assert!(!cambia(Some(&a), "WASAPI", Some("Realtek")), "el mismo dispositivo no se reabre");
+        assert!(!cambia(Some(&a), "wasapi", Some("Realtek")), "el host no distingue mayúsculas");
+        assert!(cambia(Some(&a), "WASAPI", Some("Jabra")), "otro dispositivo sí");
+        assert!(cambia(Some(&a), "ASIO", Some("Realtek")), "cambiar de WASAPI a ASIO sí reabre");
+        assert!(cambia(Some(&a), "WASAPI", None), "pasar a «predeterminado» también es un cambio");
+        let por_defecto = dispositivo_abierto("WASAPI", None);
+        assert!(!cambia(Some(&por_defecto), "WASAPI", None));
+        assert!(cambia(Some(&por_defecto), "WASAPI", Some("Jabra")));
+        assert!(!cambia(None, "ASIO", Some("Jabra")), "sin salida abierta no hay nada que reabrir");
     }
 
     #[test]
     fn test_h11_no_se_cambia_de_dispositivo_con_el_motor_sonando() {
         let engine = motor_de_prueba();
-        *engine.open_device.lock().unwrap() = Some(dispositivo_abierto(Some("Realtek")));
-        assert_eq!(engine.check_device_change(Some("Realtek")), Ok(false));
-        assert_eq!(engine.check_device_change(Some("Jabra")), Ok(true), "en pausa el cambio se acepta");
+        *engine.open_device.lock().unwrap() = Some(dispositivo_abierto("WASAPI", Some("Realtek")));
+        assert_eq!(engine.check_device_change("WASAPI", Some("Realtek")), Ok(false));
+        assert_eq!(engine.check_device_change("WASAPI", Some("Jabra")), Ok(true), "en pausa el cambio se acepta");
+        assert_eq!(engine.check_device_change("ASIO", Some("Realtek")), Ok(true), "en pausa cambiar host se acepta");
         engine.is_playing.store(true, Ordering::SeqCst);
-        let err = engine.check_device_change(Some("Jabra")).expect_err("sonando no se puede");
+        let err = engine.check_device_change("WASAPI", Some("Jabra")).expect_err("sonando no se puede");
         assert!(err.contains("Detén la reproducción"), "{err}");
-        assert_eq!(engine.check_device_change(Some("Realtek")), Ok(false), "los mismos ajustes sí, aunque suene");
+        let err_host = engine.check_device_change("ASIO", Some("Realtek")).expect_err("sonando no se cambia a ASIO");
+        assert!(err_host.contains("Detén la reproducción"), "{err_host}");
+        assert_eq!(engine.check_device_change("WASAPI", Some("Realtek")), Ok(false), "los mismos ajustes sí, aunque suene");
     }
 
     // ----- H16: mute, solo y cue con rampa; sin barridos al quitar el mute; más de 64 pistas -----

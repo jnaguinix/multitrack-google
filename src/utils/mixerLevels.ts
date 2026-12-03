@@ -106,7 +106,7 @@ export function computeMixerLevels(
     const rawRms = isAudible && transport.isPlaying ? meters.tracks[trk.id]?.rms || 0 : 0;
     if (rawRms > 0) {
       const bus = effectiveBus(trk);
-      if (bus === 'main') maxMainBusLevel = Math.max(maxMainBusLevel, rawRms);
+      if (bus === 'main' && !trk.monitorOnly) maxMainBusLevel = Math.max(maxMainBusLevel, rawRms);
       if (bus === 'cue-click') maxCueBusLevel = Math.max(maxCueBusLevel, rawRms);
     }
   }

@@ -216,6 +216,7 @@ export function planReimportedTracks(initialTracks: TrackChannel[], existing: So
       muted: prev.muted,
       soloed: prev.soloed,
       ...(prev.monitor !== undefined ? { monitor: prev.monitor } : {}),
+      ...(prev.monitorOnly !== undefined ? { monitorOnly: prev.monitorOnly } : {}),
       ...(prev.cueGain !== undefined ? { cueGain: prev.cueGain } : {}),
       ...(prev.cueMuted !== undefined ? { cueMuted: prev.cueMuted } : {}),
       filePath: next.filePath || prev.filePath,

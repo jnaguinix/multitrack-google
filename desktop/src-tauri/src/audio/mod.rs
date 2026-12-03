@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 pub mod cache;
+pub mod host;
 pub mod import;
+pub mod instrument_routing;
 pub mod loudness;
 pub mod metronome;
 pub mod output;
@@ -28,8 +30,60 @@ pub async fn audio_list_hosts() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub async fn audio_list_devices(host: Option<String>) -> Result<Vec<AudioDeviceInfo>, String> {
-    output::list_devices(host.as_deref())
+pub async fn audio_list_devices(
+    state: State<'_, AudioEngineState>,
+    host: Option<String>,
+) -> Result<Vec<AudioDeviceInfo>, String> {
+    let target_host = host::normalize_host_name(host.as_deref());
+    let open = state.playback.open_device.lock().unwrap().clone();
+    let disconnected = state
+        .playback
+        .device_disconnected
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let is_playing = state
+        .playback
+        .is_playing
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    // En ASIO, un stream abierto ocupa la única instancia global del driver: mientras reproduce no se sondea
+    // COM/ASIO (devolvería lista vacía por DriverAlreadyExists y mostraría el dispositivo como desconectado).
+    if host::should_skip_asio_probe(&target_host, open.as_ref(), is_playing, disconnected) {
+        let cached = state.cached_asio_devices.lock().unwrap().clone();
+        return Ok(host::merge_open_asio_device(
+            Vec::new(),
+            &target_host,
+            open.as_ref(),
+            disconnected,
+            &cached,
+        ));
+    }
+
+    // En pausa (sin reproducir ni cola de pad), si nuestro stream inactivo retiene un driver ASIO se libera
+    // brevemente para que CPAL pueda enumerar todas las interfaces ASIO disponibles (p. ej. al cambiar de interfaz).
+    if host::is_asio_host(&target_host)
+        && open.as_ref().is_some_and(|o| host::is_asio_host(&o.host))
+        && !is_playing
+        && !state.playback.pad.is_tail_active()
+    {
+        state.playback.release_stream().await;
+    }
+
+    let listed = output::list_devices(Some(&target_host))?;
+    if host::is_asio_host(&target_host) {
+        let mut cached_guard = state.cached_asio_devices.lock().unwrap();
+        if !listed.is_empty() {
+            *cached_guard = listed.clone();
+        }
+        let merged = host::merge_open_asio_device(
+            listed,
+            &target_host,
+            open.as_ref(),
+            disconnected,
+            &cached_guard,
+        );
+        return Ok(merged);
+    }
+    Ok(listed)
 }
 
 #[tauri::command]
@@ -45,8 +99,10 @@ pub async fn audio_set_config(
     state: State<'_, AudioEngineState>,
     settings: AudioSettings,
 ) -> Result<(), String> {
-    // Un cambio de dispositivo con el motor sonando se rechaza antes de guardar nada.
-    let device_changed = state.playback.check_device_change(settings.device_name.as_deref())?;
+    // Un cambio de controlador o dispositivo con el motor sonando se rechaza antes de guardar nada.
+    let device_changed = state
+        .playback
+        .check_device_change(&settings.host, settings.device_name.as_deref())?;
     output::save_settings_to_disk(&state.settings_path, &settings)?;
     {
         let mut current = state.current_settings.lock().await;
@@ -78,6 +134,7 @@ pub async fn audio_reset_stats(
 #[tauri::command]
 pub async fn audio_test_tone(
     state: State<'_, AudioEngineState>,
+    host: Option<String>,
     device_name: Option<String>,
     channel: u16,
     frequency: Option<f32>,
@@ -85,8 +142,35 @@ pub async fn audio_test_tone(
 ) -> Result<TestToneResult, String> {
     let freq = frequency.unwrap_or(440.0);
     let dur = duration_ms.unwrap_or(1200);
+    let target_host = match host {
+        Some(ref h) if !h.trim().is_empty() => h.clone(),
+        _ => state.current_settings.lock().await.host.clone(),
+    };
+
+    // ASIO suele ser exclusivo de un único stream: si reproduce algo no se interrumpe ni abre en paralelo.
+    if host::is_asio_host(&target_host) {
+        if state
+            .playback
+            .is_playing
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("Detén la reproducción para probar salidas en modo ASIO (controlador exclusivo).".to_string());
+        }
+        state.playback.release_stream().await;
+    }
+
+    // Cerrar primero cualquier tono anterior para no chocar con drivers exclusivos ni mezclar clics.
+    let tone_gen = state
+        .test_tone_gen
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    {
+        let mut active = state.active_test_stream.lock().await;
+        *active = None;
+    }
 
     let (stream, result) = output::play_test_tone(
+        Some(&target_host),
         device_name.as_deref(),
         channel,
         freq,
@@ -100,12 +184,15 @@ pub async fn audio_test_tone(
         *active = Some(stream);
     }
 
-    // Clean up stream safely after tone finishes
+    // Limpiar el stream solo si ningún tono posterior lo reemplazó entretanto.
     let stream_to_cleanup = Arc::clone(&active_slot);
+    let gen_ref = Arc::clone(&state.test_tone_gen);
     tokio::spawn(async move {
         tokio::time::sleep(tokio::time::Duration::from_millis(dur + 150)).await;
-        let mut active = stream_to_cleanup.lock().await;
-        *active = None;
+        if gen_ref.load(std::sync::atomic::Ordering::SeqCst) == tone_gen {
+            let mut active = stream_to_cleanup.lock().await;
+            *active = None;
+        }
     });
 
     Ok(result)
@@ -424,7 +511,9 @@ pub async fn audio_set_track_controls(
     muted: Option<bool>,
     soloed: Option<bool>,
     bus: Option<String>,
+    category: Option<String>,
     monitor: Option<bool>,
+    monitor_only: Option<bool>,
     split_sequence: Option<bool>,
     cue_gain: Option<f32>,
     cue_muted: Option<bool>,
@@ -433,8 +522,14 @@ pub async fn audio_set_track_controls(
         .playback
         .set_track_controls(&track_id, gain, pan, muted, soloed, bus.as_deref())
         .await;
+    if let Some(cat) = category.as_deref() {
+        state.playback.set_track_category(&track_id, cat).await;
+    }
     if let Some(m) = monitor {
         state.playback.set_track_monitor(&track_id, m).await;
+    }
+    if let Some(mo) = monitor_only {
+        state.playback.set_track_monitor_only(&track_id, mo).await;
     }
     if let Some(s) = split_sequence {
         state.playback.set_track_split(&track_id, s).await;
@@ -559,7 +654,7 @@ pub async fn audio_set_pad_pack(
     state.playback.set_pad_pack(&local_data, pack_id).await
 }
 
-/// Estado del ruteo de salidas de un dispositivo, para la pantalla de Ajustes de audio.
+/// Estado del ruteo de salidas de un dispositivo para la pantalla de Ajustes de audio.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingInfo {
@@ -567,12 +662,14 @@ pub struct RoutingInfo {
     pub host: String,
     /// `false` si el dispositivo guardado no está conectado.
     pub device_found: bool,
-    /// Canales de salida independientes que expone el dispositivo (los que declara Windows en su formato de mezcla).
+    /// Canales de salida independientes que expone el dispositivo.
     pub channels: u16,
-    /// Ruteo vigente (el guardado si encaja con el dispositivo; si no, la propuesta).
-    pub config: routing::RoutingConfig,
+    /// Ruteo vigente por bloques e instrumentos.
+    pub config: instrument_routing::InstrumentRoutingConfig,
     /// Propuesta automática para esta cantidad de canales.
-    pub proposed: routing::RoutingConfig,
+    pub proposed: instrument_routing::InstrumentRoutingConfig,
+    /// Perfiles reutilizables guardados.
+    pub profiles: Vec<instrument_routing::RoutingProfile>,
     pub saved: bool,
     /// Había un ruteo guardado para otra cantidad de canales: se descartó y se propone uno nuevo.
     pub stale: bool,
@@ -582,11 +679,51 @@ pub struct RoutingInfo {
     pub summary: String,
 }
 
-/// Canales de salida del dispositivo indicado (o del predeterminado). `Ok(None)` = el dispositivo no está conectado.
-fn probe_output_device(device_name: Option<&str>) -> Result<(String, Option<u16>), String> {
+async fn resolve_target_host(state: &AudioEngineState, host: Option<String>) -> String {
+    match host {
+        Some(ref h) if !h.trim().is_empty() => host::normalize_host_name(Some(h)),
+        _ => state.current_settings.lock().await.host.clone(),
+    }
+}
+
+/// Canales de salida del dispositivo indicado (o del predeterminado) en el host pedido. `Ok(None)` = no conectado.
+fn probe_output_device(
+    state: &AudioEngineState,
+    host_name: Option<&str>,
+    device_name: Option<&str>,
+) -> Result<(String, Option<u16>), String> {
     use cpal::traits::{DeviceTrait, HostTrait};
-    let host = cpal::default_host();
-    let host_name = host.id().name().to_string();
+    let normalized = host::normalize_host_name(host_name);
+    let open = state.playback.open_device.lock().unwrap().clone();
+    let disconnected = state
+        .playback
+        .device_disconnected
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    // Si se consulta justo el dispositivo ASIO que ya tenemos abierto y sano, usamos sus canales reales sin
+    // sondear COM/ASIO (evita DriverAlreadyExists y nunca interfiere con el audio en vivo).
+    if host::is_asio_host(&normalized) {
+        if let Some(ch) = host::resolve_probed_channels(None, &normalized, device_name, open.as_ref(), disconnected) {
+            let resolved_host = open
+                .as_ref()
+                .map(|o| o.host.clone())
+                .unwrap_or(normalized);
+            return Ok((resolved_host, Some(ch)));
+        }
+        let is_playing = state
+            .playback
+            .is_playing
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if host::should_skip_asio_probe(&normalized, open.as_ref(), is_playing, disconnected) {
+            return Ok((normalized, None));
+        }
+    }
+
+    let Ok(host) = host::resolve_host(Some(&normalized)) else {
+        return Ok((normalized, None));
+    };
+    let resolved_host = host.id().name().to_string();
+    let _asio_guard = host::is_asio_host(&resolved_host).then(host::lock_asio_probe);
     let device = match device_name {
         Some(name) => host
             .output_devices()
@@ -594,13 +731,22 @@ fn probe_output_device(device_name: Option<&str>) -> Result<(String, Option<u16>
             .find(|d| output::get_device_name(d) == name),
         None => host.default_output_device(),
     };
-    let channels = device.and_then(|d| d.default_output_config().ok().map(|c| c.channels()));
-    Ok((host_name, channels))
+    let probed = device.and_then(|d| d.default_output_config().ok().map(|c| c.channels()));
+    let channels = host::resolve_probed_channels(probed, &resolved_host, device_name, open.as_ref(), disconnected);
+    Ok((resolved_host, channels))
 }
 
-fn routing_notes(channels: u16) -> Vec<String> {
+fn routing_notes(host: &str, channels: u16) -> Vec<String> {
     let mut notes = Vec::new();
-    if channels <= 2 {
+    if host::is_asio_host(host) {
+        if channels > 0 {
+            notes.push(format!(
+                "Modo ASIO directo ({channels} salidas independientes). Acceso de baja latencia directo a la interfaz."
+            ));
+        } else {
+            notes.push("Modo ASIO: conecta la interfaz USB y asegúrate de tener su driver ASIO instalado.".to_string());
+        }
+    } else if channels <= 2 {
         notes.push(
             "Windows (WASAPI compartido) solo expone los canales que declara el controlador. Una interfaz con más de dos \
              salidas suele aparecer como varios pares estéreo separados («Analógico 1+2», «3+4»…) que no se pueden \
@@ -618,95 +764,150 @@ fn routing_notes(channels: u16) -> Vec<String> {
     notes
 }
 
-fn build_routing_info(state: &AudioEngineState, device_name: Option<String>) -> Result<RoutingInfo, String> {
-    let (host, channels) = probe_output_device(device_name.as_deref())?;
+fn build_routing_info(
+    state: &AudioEngineState,
+    host_name: Option<&str>,
+    device_name: Option<String>,
+) -> Result<RoutingInfo, String> {
+    let (host, channels) = probe_output_device(state, host_name, device_name.as_deref())?;
     let found = channels.is_some();
     let channels = channels.unwrap_or(0);
     let key = routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)"));
-    let resolution = state.routing_store.lock().unwrap().resolve(&key, channels);
-    let mut issues: Vec<String> = routing::validate(&resolution.config, channels).iter().map(|i| i.message()).collect();
+    let (resolution, profiles) = {
+        let store = state.routing_store.lock().unwrap();
+        (store.resolve(&key, channels), store.profiles())
+    };
+    let mut issues = instrument_routing::validate_instrument_routing(&resolution.config, channels);
     if !found {
         issues.insert(
             0,
             format!(
-                "El dispositivo «{}» no está conectado.",
-                device_name.as_deref().unwrap_or("predeterminado")
+                "El dispositivo «{}» ({}) no está disponible.",
+                device_name.as_deref().unwrap_or("predeterminado"),
+                host
             ),
         );
     }
+    let notes = routing_notes(&host, channels);
     Ok(RoutingInfo {
         device_name,
         host,
         device_found: found,
         channels,
-        summary: routing::describe(&resolution.config),
-        proposed: routing::propose(channels),
+        summary: instrument_routing::describe_blocks(&resolution.config),
+        proposed: instrument_routing::propose_instrument_routing(channels),
+        profiles,
         saved: resolution.saved,
         stale: resolution.stale,
         valid: issues.is_empty(),
         issues,
-        notes: routing_notes(channels),
+        notes,
         config: resolution.config,
     })
 }
 
-fn routing_key_for(device_name: &Option<String>) -> Result<String, String> {
-    let (host, _) = probe_output_device(device_name.as_deref())?;
+fn routing_key_for(
+    state: &AudioEngineState,
+    host_name: Option<&str>,
+    device_name: &Option<String>,
+) -> Result<String, String> {
+    let (host, _) = probe_output_device(state, host_name, device_name.as_deref())?;
     Ok(routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)")))
 }
 
 #[tauri::command]
 pub async fn audio_get_routing(
     state: State<'_, AudioEngineState>,
+    host: Option<String>,
     device_name: Option<String>,
 ) -> Result<RoutingInfo, String> {
-    build_routing_info(&state, device_name)
+    let target_host = resolve_target_host(&state, host).await;
+    build_routing_info(&state, Some(&target_host), device_name)
 }
 
 /// Guarda el ruteo de un dispositivo. Solo se guarda si es válido para su cantidad de canales.
 #[tauri::command]
 pub async fn audio_set_routing(
     state: State<'_, AudioEngineState>,
+    host: Option<String>,
     device_name: Option<String>,
-    config: routing::RoutingConfig,
+    config: instrument_routing::InstrumentRoutingConfig,
 ) -> Result<RoutingInfo, String> {
-    let (host, channels) = probe_output_device(device_name.as_deref())?;
+    let target_host = resolve_target_host(&state, host).await;
+    let (resolved_host, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
     let channels = channels.ok_or_else(|| {
         format!(
-            "El dispositivo «{}» no está conectado: conéctalo para guardar su ruteo.",
-            device_name.as_deref().unwrap_or("predeterminado")
+            "El dispositivo «{}» ({}) no está conectado: conéctalo para guardar su ruteo.",
+            device_name.as_deref().unwrap_or("predeterminado"),
+            resolved_host
         )
     })?;
     let mut config = config;
     config.custom = true;
-    let issues = routing::validate(&config, channels);
+    let issues = instrument_routing::validate_instrument_routing(&config, channels);
     if !issues.is_empty() {
         // No se guarda ni se aplica: se devuelve para que la pantalla muestre qué corregir.
-        let mut info = build_routing_info(&state, device_name)?;
+        let mut info = build_routing_info(&state, Some(&resolved_host), device_name)?;
         info.config = config;
-        info.issues = issues.iter().map(|i| i.message()).collect();
+        info.issues = issues;
         info.valid = false;
         return Ok(info);
     }
-    let key = routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)"));
-    state.playback.apply_routing(&key, &routing::RouteTable::from_config(&config))?;
-    state.routing_store.lock().unwrap().set(&key, config)?;
-    build_routing_info(&state, device_name)
+    let key = routing::device_key(&resolved_host, device_name.as_deref().unwrap_or("(predeterminado)"));
+    state.playback.apply_instrument_routing(
+        &key,
+        &instrument_routing::CategoryRouteTable::from_config(&config),
+    )?;
+    state.routing_store.lock().unwrap().set_device(&key, config)?;
+    build_routing_info(&state, Some(&resolved_host), device_name)
 }
 
 /// Descarta el ruteo guardado de un dispositivo y vuelve a la propuesta automática.
 #[tauri::command]
 pub async fn audio_reset_routing(
     state: State<'_, AudioEngineState>,
+    host: Option<String>,
     device_name: Option<String>,
 ) -> Result<RoutingInfo, String> {
-    let (_, channels) = probe_output_device(device_name.as_deref())?;
-    let key = routing_key_for(&device_name)?;
+    let target_host = resolve_target_host(&state, host).await;
+    let (_, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
+    let key = routing_key_for(&state, Some(&target_host), &device_name)?;
     if let Some(ch) = channels {
-        state.playback.apply_routing(&key, &routing::RouteTable::from_config(&routing::propose(ch)))?;
+        let proposed = instrument_routing::propose_instrument_routing(ch);
+        state.playback.apply_instrument_routing(
+            &key,
+            &instrument_routing::CategoryRouteTable::from_config(&proposed),
+        )?;
     }
-    state.routing_store.lock().unwrap().remove(&key)?;
-    build_routing_info(&state, device_name)
+    state.routing_store.lock().unwrap().remove_device(&key)?;
+    build_routing_info(&state, Some(&target_host), device_name)
+}
+
+/// Crea o actualiza un perfil reutilizable de ruteo.
+#[tauri::command]
+pub async fn audio_save_routing_profile(
+    state: State<'_, AudioEngineState>,
+    profile: instrument_routing::RoutingProfile,
+) -> Result<Vec<instrument_routing::RoutingProfile>, String> {
+    let mut profile = profile;
+    profile.name = profile.name.trim().to_string();
+    if profile.name.is_empty() {
+        return Err("Escribe un nombre para el perfil de ruteo.".to_string());
+    }
+    let issues = instrument_routing::validate_instrument_routing(&profile.to_config(), profile.channels);
+    if !issues.is_empty() {
+        return Err(issues.join(" "));
+    }
+    state.routing_store.lock().unwrap().save_profile(profile)
+}
+
+/// Elimina un perfil reutilizable guardado.
+#[tauri::command]
+pub async fn audio_delete_routing_profile(
+    state: State<'_, AudioEngineState>,
+    profile_id: String,
+) -> Result<Vec<instrument_routing::RoutingProfile>, String> {
+    state.routing_store.lock().unwrap().delete_profile(&profile_id)
 }
 
 #[tauri::command]

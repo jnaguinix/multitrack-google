@@ -18,9 +18,14 @@ pub struct NativeSongSection {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDeviceInfo {
+    #[serde(default)]
+    pub host: String,
     pub name: String,
     pub sample_rate: u32,
     pub channels: u16,
+    /// El host que pidieron los ajustes al abrirlo. No viaja a la interfaz.
+    #[serde(skip)]
+    pub requested_host: String,
     /// El nombre que pidieron los ajustes al abrirlo (`None` = el predeterminado de Windows). No viaja a la interfaz.
     #[serde(skip)]
     pub requested_name: Option<String>,
@@ -37,7 +42,11 @@ pub struct InitialTrackControl {
     pub muted: Option<bool>,
     pub soloed: Option<bool>,
     pub bus: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
     pub monitor: Option<bool>,
+    #[serde(default)]
+    pub monitor_only: Option<bool>,
     pub split_sequence: Option<bool>,
     pub cue_gain: Option<f32>,
     pub cue_muted: Option<bool>,
@@ -71,6 +80,8 @@ pub struct ActiveTrack {
     pub soloed: Arc<AtomicBool>,
     /// «Aur.»: la pista, además de su bus, se suma al envío de auriculares (fuente Monitor).
     pub monitor: Arc<AtomicBool>,
+    /// «Int.»: la pista suena únicamente en los auriculares (fuente Monitor) y no sale a Main.
+    pub monitor_only: Arc<AtomicBool>,
     /// Secuencia dividida: el canal izquierdo (click y guía) va a auriculares y el derecho (instrumentos) a la música.
     pub split: Arc<AtomicBool>,
     /// Volumen del canal izquierdo de una secuencia dividida (f32 bits). Lo controla el fader Click.
@@ -78,6 +89,8 @@ pub struct ActiveTrack {
     /// Mute del canal izquierdo de una secuencia dividida (botón M del fader Click).
     pub cue_muted: Arc<AtomicBool>,
     pub bus: Arc<AtomicU8>,   // 0: Main, 1: CueClick, 2: Both, 3: Guide
+    /// Categoría de instrumento del catálogo (`RouteCategory as u8`) para ruteo modular por salidas.
+    pub category: Arc<AtomicU8>,
     pub consumer: Arc<std::sync::Mutex<rtrb::Consumer<f32>>>,
     pub stop_signal: Arc<AtomicBool>,
     pub seek_request: Arc<AtomicI64>,
@@ -111,10 +124,12 @@ pub struct StreamTrackHandle {
     pub muted: Arc<AtomicBool>,
     pub soloed: Arc<AtomicBool>,
     pub monitor: Arc<AtomicBool>,
+    pub monitor_only: Arc<AtomicBool>,
     pub split: Arc<AtomicBool>,
     pub cue_gain: Arc<AtomicU32>,
     pub cue_muted: Arc<AtomicBool>,
     pub bus: Arc<AtomicU8>,
+    pub category: Arc<AtomicU8>,
     pub meter: Arc<PeakMeter>,
     pub eof: Arc<AtomicBool>,
     pub flush_done: Arc<AtomicU64>,
@@ -294,7 +309,11 @@ pub struct TrackControlSnapshot {
     pub soloed: bool,
     pub bus: String,
     #[serde(default)]
+    pub category: String,
+    #[serde(default)]
     pub monitor: bool,
+    #[serde(default)]
+    pub monitor_only: bool,
     #[serde(default)]
     pub split_sequence: bool,
     #[serde(default)]

@@ -45,4 +45,56 @@ const base = proposeRouting(3);
 toggleSource(base, 2, 'musicMono');
 assert(names(base, 2) === 'click+guide+monitor', 'toggleSource devuelve una copia');
 
+// ------------------------------------------------------------------ Ruteo modular por instrumentos (v2)
+import {
+  assignCategoryToBlock,
+  canPairBlockWithNext,
+  formatBlockLabel,
+  proposeInstrumentRouting,
+  removeCategoryFromBlock,
+  toggleBlockStereo,
+  trackRouteCategory,
+  validateInstrumentRouting,
+} from '../desktop/frontend/routingModel';
+
+// Propuestas dinámicas para cualquier cantidad de salidas (2, 3, 4, 6, 8)
+for (const n of [2, 3, 4, 6, 8]) {
+  const prop = proposeInstrumentRouting(n);
+  assert(validateInstrumentRouting(prop, n).length === 0, `propuesta v2 para ${n} salidas debe ser válida`);
+}
+assert(proposeInstrumentRouting(4).blocks[0].channels.join(',') === '0,1', '4 salidas: bloque 1-2 es Estéreo');
+assert(formatBlockLabel(proposeInstrumentRouting(4).blocks[0]) === 'Salida 1–2', 'etiqueta de par Estéreo');
+assert(proposeInstrumentRouting(8).blocks.length === 7, '8 salidas: 1 par estéreo + 6 salidas mono (dinámico)');
+
+// 1 salida exige confirmación allowMixed
+assert(validateInstrumentRouting(proposeInstrumentRouting(1), 1).length > 0, 'v2 1 salida: bloquea mezcla de click hasta confirmar');
+assert(validateInstrumentRouting({ ...proposeInstrumentRouting(1), allowMixed: true }, 1).length === 0, 'v2 1 salida confirmada: válida');
+
+// Pertenencia única: asignar un instrumento en otro bloque lo mueve sin duplicar
+let cfg4 = proposeInstrumentRouting(4);
+cfg4 = assignCategoryToBlock(cfg4, 0, 'bajo');
+assert(cfg4.blocks[0].items.includes('bajo'), 'bajo añadido a Salida 1–2');
+cfg4 = assignCategoryToBlock(cfg4, 1, 'bajo');
+assert(!cfg4.blocks[0].items.includes('bajo') && cfg4.blocks[1].items.includes('bajo'), 'al mover bajo a Salida 3 se quita de Salida 1–2');
+
+// Separar Estéreo ↔ Mono y volver a agrupar
+assert(cfg4.blocks[0].channels.length === 2, 'Salida 1–2 inicia en Estéreo');
+const split = toggleBlockStereo(cfg4, 0);
+assert(split.blocks.length === 4 && split.blocks[0].channels.join(',') === '0' && split.blocks[1].channels.join(',') === '1', 'Estéreo se separa en dos salidas Mono');
+assert(canPairBlockWithNext(split, 0), 'dos salidas Mono contiguas pueden volver a agruparse');
+const rejoined = toggleBlockStereo(split, 0);
+assert(rejoined.blocks.length === 3 && rejoined.blocks[0].channels.join(',') === '0,1', 'dos salidas Mono contiguas vuelven a ser Estéreo');
+
+// Protección anti-click en salidas de música y validación de faltantes
+const clickEnMusica = assignCategoryToBlock(proposeInstrumentRouting(4), 0, 'click');
+assert(validateInstrumentRouting(clickEnMusica, 4).some((m) => m.includes('llegaría al público')), 'detecta click mezclado con música');
+const sinClick = removeCategoryFromBlock(proposeInstrumentRouting(4), 1, 'click');
+assert(validateInstrumentRouting(sinClick, 4).some((m) => m.includes('Click')), 'detecta click sin salida');
+
+// Clasificación automática de pistas (reutilizando instrumentCatalog.ts)
+assert(trackRouteCategory({ name: 'Guitarra 2', role: 'guitar' }) === 'guitarra', 'Guitarra 2 → guitarra');
+assert(trackRouteCategory({ name: 'Teclado', role: 'keys' }) === 'piano', 'Teclado (legado) → piano');
+assert(trackRouteCategory({ name: 'Click Track', role: 'custom' }) === 'click', 'Click Track → click');
+assert(trackRouteCategory({ name: 'Guía', role: 'guide' }) === 'guia', 'Guía → guia');
+
 console.log('routing: OK');

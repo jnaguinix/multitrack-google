@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use crate::audio::instrument_routing::InstrumentRoutingStore;
 use crate::audio::loudness::LoudnessQueue;
 use crate::audio::playback::PlaybackEngine;
-use crate::audio::routing::RoutingStore;
 
 /// Elige la configuración de salida del dispositivo.
 ///
@@ -65,10 +65,17 @@ pub fn effective_cache_rate(requested: Option<u32>) -> u32 {
     }
 }
 
-/// ¿El dispositivo pedido por los ajustes difiere del que está abierto? (`None` = predeterminado de Windows.)
+/// ¿El controlador o dispositivo pedido difiere del abierto? (`None` = predeterminado de Windows.)
 /// Sin stream abierto no hay nada que reabrir: se abrirá con los ajustes nuevos al reproducir.
-pub fn device_change_needs_reopen(open: Option<&crate::audio::playback::OpenDeviceInfo>, requested_name: Option<&str>) -> bool {
-    open.is_some_and(|o| o.requested_name.as_deref() != requested_name)
+pub fn device_change_needs_reopen(
+    open: Option<&crate::audio::playback::OpenDeviceInfo>,
+    requested_host: &str,
+    requested_name: Option<&str>,
+) -> bool {
+    open.is_some_and(|o| {
+        !o.requested_host.eq_ignore_ascii_case(requested_host.trim())
+            || o.requested_name.as_deref() != requested_name
+    })
 }
 
 /// ¿Hay que reabrir el stream? Sí si hay uno abierto a una frecuencia distinta de la de la caché cargada: los
@@ -214,6 +221,7 @@ pub struct AudioStreamStatsSnapshot {
 
 pub struct AudioEngineState {
     pub active_test_stream: Arc<Mutex<Option<cpal::Stream>>>,
+    pub test_tone_gen: Arc<AtomicU64>,
     pub settings_path: PathBuf,
     pub current_settings: Mutex<AudioSettings>,
     pub stats: Arc<AudioStreamStats>,
@@ -221,19 +229,22 @@ pub struct AudioEngineState {
     pub playback: Arc<PlaybackEngine>,
     /// Cola de análisis de sonoridad (un hilo, en segundo plano; se detiene mientras suena algo).
     pub loudness: Arc<LoudnessQueue>,
-    /// Ruteo de salidas guardado por dispositivo (`audio_routing.json`).
-    pub routing_store: std::sync::Mutex<RoutingStore>,
+    /// Ruteo de salidas y perfiles por dispositivo (`audio_routing.json`, v2 con migración desde v1).
+    pub routing_store: std::sync::Mutex<InstrumentRoutingStore>,
+    /// Última lista conocida de dispositivos ASIO (para conservar metadatos mientras un stream ASIO está abierto).
+    pub cached_asio_devices: std::sync::Mutex<Vec<AudioDeviceInfo>>,
 }
 
 impl AudioEngineState {
     pub fn new(settings_path: PathBuf) -> Self {
         let initial_settings = load_settings_from_disk(&settings_path).unwrap_or_default();
-        let routing_store = RoutingStore::load(&settings_path.with_file_name("audio_routing.json"));
+        let routing_store = InstrumentRoutingStore::load(&settings_path.with_file_name("audio_routing.json"));
         let stats = Arc::new(AudioStreamStats::default());
         let playback = Arc::new(PlaybackEngine::new(Arc::clone(&stats)));
         let loudness = Arc::new(LoudnessQueue::new(Arc::clone(&playback.is_playing)));
         Self {
             active_test_stream: Arc::new(Mutex::new(None)),
+            test_tone_gen: Arc::new(AtomicU64::new(0)),
             settings_path,
             current_settings: Mutex::new(initial_settings),
             stats: Arc::clone(&stats),
@@ -241,6 +252,7 @@ impl AudioEngineState {
             playback,
             loudness,
             routing_store: std::sync::Mutex::new(routing_store),
+            cached_asio_devices: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -329,15 +341,9 @@ pub fn list_hosts() -> Vec<String> {
 }
 
 pub fn list_devices(host_name: Option<&str>) -> Result<Vec<AudioDeviceInfo>, String> {
-    let host = if let Some(name) = host_name {
-        let host_id = cpal::available_hosts()
-            .into_iter()
-            .find(|h| h.name().eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("Host de audio '{name}' no disponible"))?;
-        cpal::host_from_id(host_id).map_err(|e| e.to_string())?
-    } else {
-        cpal::default_host()
-    };
+    let host = crate::audio::host::resolve_host(host_name)?;
+    let _asio_guard = crate::audio::host::is_asio_host(host.id().name())
+        .then(crate::audio::host::lock_asio_probe);
 
     let default_device_name = host.default_output_device().map(|d| get_device_name(&d));
     let devices = host.output_devices().map_err(|e| e.to_string())?;
@@ -354,12 +360,7 @@ pub fn list_devices(host_name: Option<&str>) -> Result<Vec<AudioDeviceInfo>, Str
 
         let channels = default_config.channels();
         let default_sample_rate = default_config.sample_rate();
-        let sample_format = match default_config.sample_format() {
-            cpal::SampleFormat::F32 => "f32".to_string(),
-            cpal::SampleFormat::I16 => "i16".to_string(),
-            cpal::SampleFormat::U16 => "u16".to_string(),
-            other => format!("{other:?}"),
-        };
+        let sample_format = crate::audio::host::sample_format_label(default_config.sample_format());
 
         let mut rates = Vec::new();
         if let Ok(supported) = dev.supported_output_configs() {
@@ -407,24 +408,20 @@ pub fn list_devices(host_name: Option<&str>) -> Result<Vec<AudioDeviceInfo>, Str
 }
 
 pub fn play_test_tone(
+    host_name: Option<&str>,
     device_name: Option<&str>,
     channel: u16,
     frequency: f32,
     duration_ms: u64,
     stats: Option<Arc<AudioStreamStats>>,
 ) -> Result<(cpal::Stream, TestToneResult), String> {
-    let host = cpal::default_host();
-    let device = if let Some(name) = device_name {
-        host.output_devices()
-            .map_err(|e| e.to_string())?
-            .find(|d| get_device_name(d) == name)
-            .ok_or_else(|| format!("Dispositivo de salida '{name}' no encontrado"))?
-    } else {
-        host.default_output_device()
-            .ok_or_else(|| "No hay dispositivo de salida predeterminado en Windows".to_string())?
-    };
+    let host = crate::audio::host::resolve_host(host_name)?;
+    let resolved_host = host.id().name().to_string();
+    let (device, resolved_name) = crate::audio::host::find_output_device(&host, device_name)?;
 
-    let supported_config = device.default_output_config().map_err(|e| e.to_string())?;
+    let supported_config = device
+        .default_output_config()
+        .map_err(|e| crate::audio::host::format_audio_open_error(&resolved_host, &resolved_name, &e.to_string()))?;
     let sample_rate = supported_config.sample_rate();
     let channels = supported_config.channels();
     let target_channel = channel as usize;
@@ -437,159 +434,35 @@ pub fn play_test_tone(
         ));
     }
 
-    let total_samples = ((duration_ms as f64 / 1000.0) * (sample_rate as f64)) as u64;
-    let fade_samples = ((0.010 * sample_rate as f32) as u64).max(1); // 10 ms suave anti-clic
-
-    let samples_rendered = Arc::new(AtomicU64::new(0));
-    let samples_rendered_clone = Arc::clone(&samples_rendered);
-
+    let sample_format = supported_config.sample_format();
+    let supported_buf = *supported_config.buffer_size();
     let mut config: cpal::StreamConfig = supported_config.into();
-    config.buffer_size = cpal::BufferSize::Fixed(512);
-    let sample_format = device.default_output_config().map_err(|e| e.to_string())?.sample_format();
-    let num_channels = channels as usize;
+    config.buffer_size = crate::audio::host::resolve_test_tone_buffer_size(
+        &supported_buf,
+        crate::audio::host::is_asio_host(&resolved_host),
+    );
 
     let err_fn = |err| {
         tracing::error!("CPAL test tone stream error: {}", err);
     };
 
-    let stats_f32 = stats.clone();
-    let stats_i16 = stats.clone();
+    let stream = crate::audio::host::build_test_tone_stream(
+        &device,
+        sample_format,
+        config,
+        channels as usize,
+        sample_rate,
+        target_channel,
+        frequency,
+        duration_ms,
+        stats,
+        err_fn,
+    )
+    .map_err(|e| crate::audio::host::format_audio_open_error(&resolved_host, &resolved_name, &e))?;
 
-    let stream = match sample_format {
-        cpal::SampleFormat::F32 => {
-            let mut phase: f32 = 0.0;
-            let phase_inc = 2.0 * std::f32::consts::PI * frequency / (sample_rate as f32);
-
-            device.build_output_stream(
-                config,
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let start_time = std::time::Instant::now();
-                    if let Some(ref st) = stats_f32 {
-                        st.callbacks.fetch_add(1, Ordering::Relaxed);
-                    }
-
-                    let mut idx = 0;
-                    while idx < data.len() {
-                        let current_sample_idx = samples_rendered_clone.fetch_add(1, Ordering::Relaxed);
-                        if current_sample_idx >= total_samples {
-                            for c in 0..num_channels {
-                                if idx + c < data.len() {
-                                    data[idx + c] = 0.0;
-                                }
-                            }
-                        } else {
-                            let env = if current_sample_idx < fade_samples {
-                                current_sample_idx as f32 / fade_samples as f32
-                            } else if current_sample_idx + fade_samples >= total_samples {
-                                (total_samples - current_sample_idx) as f32 / fade_samples as f32
-                            } else {
-                                1.0
-                            };
-
-                            let sample_val = (phase.sin() * 0.28) * env; // -11 dBFS seguro
-                            phase += phase_inc;
-                            if phase > 2.0 * std::f32::consts::PI {
-                                phase -= 2.0 * std::f32::consts::PI;
-                            }
-
-                            for c in 0..num_channels {
-                                if idx + c < data.len() {
-                                    data[idx + c] = if c == target_channel { sample_val } else { 0.0 };
-                                }
-                            }
-                        }
-                        idx += num_channels;
-                    }
-
-                    if let Some(ref st) = stats_f32 {
-                        let elapsed_us = start_time.elapsed().as_micros() as u64;
-                        let mut current_max = st.max_callback_duration_us.load(Ordering::Relaxed);
-                        while elapsed_us > current_max {
-                            match st.max_callback_duration_us.compare_exchange_weak(
-                                current_max,
-                                elapsed_us,
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                            ) {
-                                Ok(_) => break,
-                                Err(actual) => current_max = actual,
-                            }
-                        }
-                    }
-                },
-                err_fn,
-                None,
-            ).map_err(|e| e.to_string())?
-        }
-        cpal::SampleFormat::I16 => {
-            let mut phase: f32 = 0.0;
-            let phase_inc = 2.0 * std::f32::consts::PI * frequency / (sample_rate as f32);
-
-            device.build_output_stream(
-                config,
-                move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
-                    let start_time = std::time::Instant::now();
-                    if let Some(ref st) = stats_i16 {
-                        st.callbacks.fetch_add(1, Ordering::Relaxed);
-                    }
-
-                    let mut idx = 0;
-                    while idx < data.len() {
-                        let current_sample_idx = samples_rendered_clone.fetch_add(1, Ordering::Relaxed);
-                        if current_sample_idx >= total_samples {
-                            for c in 0..num_channels {
-                                if idx + c < data.len() {
-                                    data[idx + c] = 0;
-                                }
-                            }
-                        } else {
-                            let env = if current_sample_idx < fade_samples {
-                                current_sample_idx as f32 / fade_samples as f32
-                            } else if current_sample_idx + fade_samples >= total_samples {
-                                (total_samples - current_sample_idx) as f32 / fade_samples as f32
-                            } else {
-                                1.0
-                            };
-
-                            let sample_val = (phase.sin() * 0.28 * 32767.0 * env) as i16;
-                            phase += phase_inc;
-                            if phase > 2.0 * std::f32::consts::PI {
-                                phase -= 2.0 * std::f32::consts::PI;
-                            }
-
-                            for c in 0..num_channels {
-                                if idx + c < data.len() {
-                                    data[idx + c] = if c == target_channel { sample_val } else { 0 };
-                                }
-                            }
-                        }
-                        idx += num_channels;
-                    }
-
-                    if let Some(ref st) = stats_i16 {
-                        let elapsed_us = start_time.elapsed().as_micros() as u64;
-                        let mut current_max = st.max_callback_duration_us.load(Ordering::Relaxed);
-                        while elapsed_us > current_max {
-                            match st.max_callback_duration_us.compare_exchange_weak(
-                                current_max,
-                                elapsed_us,
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                            ) {
-                                Ok(_) => break,
-                                Err(actual) => current_max = actual,
-                            }
-                        }
-                    }
-                },
-                err_fn,
-                None,
-            ).map_err(|e| e.to_string())?
-        }
-        other => return Err(format!("Formato de muestra '{other:?}' no soportado para tono de prueba")),
-    };
-
-    stream.play().map_err(|e| e.to_string())?;
+    stream
+        .play()
+        .map_err(|e| crate::audio::host::format_audio_open_error(&resolved_host, &resolved_name, &e.to_string()))?;
 
     Ok((
         stream,

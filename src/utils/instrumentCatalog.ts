@@ -210,3 +210,36 @@ export function engineBus(t: TrackLike): 'main' | 'click' | 'guide' {
   if (isGuideTrack(t)) return 'guide';
   return 'main';
 }
+
+const VALID_MUSIC_CATEGORY_IDS = new Set(INSTRUMENTS.map((i) => i.id));
+
+/**
+ * Categoría de ruteo por instrumento que se envía al motor nativo (`audio/instrument_routing.rs`).
+ * «Guitarra 1» y «Guitarra 2» devuelven ambas `'guitarra'`; Click → `'click'`; Guía → `'guia'`.
+ */
+export function trackRouteCategory(t: TrackLike): string {
+  if (isClickTrack(t)) return 'click';
+  if (isGuideTrack(t)) return 'guia';
+  const fromName = instrumentIdFromName(t.name);
+  if (fromName && VALID_MUSIC_CATEGORY_IDS.has(fromName)) return fromName;
+  switch (t.role) {
+    case 'bass':
+      return 'bajo';
+    case 'drums':
+      return 'bateria';
+    case 'guitar':
+      return 'guitarra';
+    case 'keys':
+      return 'piano';
+    case 'synth':
+      return 'pad';
+    case 'vox':
+      return 'voz';
+    case 'perc':
+      return 'percusion';
+    case 'fx':
+      return 'loop';
+    default:
+      return 'otros';
+  }
+}

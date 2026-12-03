@@ -57,7 +57,7 @@ export interface NativePlaybackSnapshot {
   /** Milisegundos que lleva el motor en buffering (0 si no está en buffering). */
   bufferingMs?: number;
   /** El dispositivo de salida realmente abierto (null si aún no hay salida abierta). */
-  openDevice?: { name: string; sampleRate: number; channels: number } | null;
+  openDevice?: { host?: string; name: string; sampleRate: number; channels: number } | null;
   /** Modo sin secuencia activo en el motor. */
   padActive?: boolean;
   padEnabled?: boolean;

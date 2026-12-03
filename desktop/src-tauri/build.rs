@@ -41,6 +41,8 @@ fn main() {
             "audio_get_routing",
             "audio_set_routing",
             "audio_reset_routing",
+            "audio_save_routing_profile",
+            "audio_delete_routing_profile",
             "audio_configure_song",
             "audio_preload_project",
             "audio_set_master_gains",

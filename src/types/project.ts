@@ -41,6 +41,8 @@ export interface TrackChannel {
   soloed: boolean;
   /** «Aur.»: la pista, además de su salida normal, se oye en los auriculares (junto al click y la guía). */
   monitor?: boolean;
+  /** «Int.»: la pista suena únicamente en los auriculares (bus Monitor) y nunca sale al público (Main). */
+  monitorOnly?: boolean;
   /**
    * Secuencia dividida: un solo archivo con el click y la guía en el canal izquierdo y los instrumentos en el derecho.
    * El izquierdo va a auriculares (volumen y mute en el fader Click) y el derecho a la música (fader de la pista).

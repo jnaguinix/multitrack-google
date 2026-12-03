@@ -72,6 +72,7 @@ interface SetlistPageViewProps {
   onToggleClick: () => void;
   onChangeMasterGain: (gain: number) => void;
   onToggleTrackMonitor?: (trackId: string) => void;
+  onToggleTrackMonitorOnly?: (trackId: string) => void;
   onChangeMonitorGain?: (gain: number) => void;
   onChangeTrackCueGain?: (trackId: string, gain: number) => void;
   onToggleTrackCueMute?: (trackId: string) => void;
@@ -139,6 +140,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   onToggleClick,
   onChangeMasterGain,
   onToggleTrackMonitor,
+  onToggleTrackMonitorOnly,
   onChangeMonitorGain,
   onChangeTrackCueGain,
   onToggleTrackCueMute,
@@ -588,6 +590,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
               onToggleClick={onToggleClick}
               onChangeMasterGain={onChangeMasterGain}
               onToggleTrackMonitor={onToggleTrackMonitor}
+              onToggleTrackMonitorOnly={onToggleTrackMonitorOnly}
               onChangeMonitorGain={onChangeMonitorGain}
               onChangeTrackCueGain={onChangeTrackCueGain}
               onToggleTrackCueMute={onToggleTrackCueMute}

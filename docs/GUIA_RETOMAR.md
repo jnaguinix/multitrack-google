@@ -48,6 +48,10 @@ $t = "C:\Users\jpuerta\.codex\visualizations\2026\11\09\01a1be2f-be92-7153-bd62-
 ```
 
   El entorno no persiste entre terminales: repite la línea en cada una. Si esa carpeta desapareciera, reinstala Rust con `rustup` (toolchain `stable-x86_64-pc-windows-msvc`) y los Build Tools de C++ de Visual Studio (detalle en `desktop/README.md`).
+- **LLVM (`libclang.dll`) para ASIO:** `asio-sys` (`cpal/asio`) requiere `LIBCLANG_PATH` para generar bindings del SDK de ASIO. En este equipo está en `%LOCALAPPDATA%\LLVM\SourceDir\LLVM\bin` (también configurado en variables de usuario de Windows):
+  ```powershell
+  $env:LIBCLANG_PATH = "$env:LOCALAPPDATA\LLVM\SourceDir\LLVM\bin"
+  ```
 - **`.cargo/config.toml`** (raíz) define `CXXFLAGS_x86_64_pc_windows_msvc = "/Zc:__cplusplus"`: sin él no compila el cambio de tono (`ssstretch`) con MSVC. No lo borres.
 - **FFmpeg** (versión 9.1, con `winget`) está instalado para convertir audio; no lo usa el proyecto.
 
@@ -106,7 +110,7 @@ Requisitos (ya instalados aquí): Node 24 x64, Rust estable MSVC (ver sección 3
 Una sola compilación a la vez (varias a la vez se pisan y se cancelan). Antes, **cierra OmniTracks si está abierto** (si no, falla con «Acceso denegado»). En PowerShell, desde cualquier carpeta:
 
 ```powershell
-$t = "C:\Users\jpuerta\.codex\visualizations\2026\11\09\01a1be2f-be92-7153-bd62-a2684be8afbf"; $env:Path = "$t\cargo\bin;$t\rustup\toolchains\stable-x86_64-pc-windows-msvc\bin;" + $env:Path; $env:CARGO_HOME = "$t\cargo"; $env:RUSTUP_HOME = "$t\rustup"; Set-Location 'C:\Users\jpuerta\Documents\ChatGPT\Multi-chatgpt\multitrack-google'; npm.cmd --prefix desktop run build:portable
+$t = "C:\Users\jpuerta\.codex\visualizations\2026\11\09\01a1be2f-be92-7153-bd62-a2684be8afbf"; $env:Path = "$t\cargo\bin;$t\rustup\toolchains\stable-x86_64-pc-windows-msvc\bin;" + $env:Path; $env:CARGO_HOME = "$t\cargo"; $env:RUSTUP_HOME = "$t\rustup"; $env:LIBCLANG_PATH = "$env:LOCALAPPDATA\LLVM\SourceDir\LLVM\bin"; Set-Location 'C:\Users\jpuerta\Documents\ChatGPT\Multi-chatgpt\multitrack-google'; npm.cmd --prefix desktop run build:portable
 ```
 
 - Qué hace: `desktop/package.json` ejecuta `tauri build --no-bundle --target x86_64-pc-windows-msvc`; Tauri lanza antes `desktop/build-frontend.ps1`, que compila la interfaz con `VITE_OMNITRACKS_DESKTOP=1` en `desktop/dist/`, y luego compila el binario en modo `release`.
