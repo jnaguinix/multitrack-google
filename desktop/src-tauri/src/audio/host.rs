@@ -4,13 +4,111 @@
 //! `output.rs` y `playback/`, garantizando cero asignaciones dinámicas dentro del callback de audio en tiempo real.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait};
 
-use crate::audio::output::{get_device_name, AudioStreamStats};
+use crate::audio::output::{get_device_name, AudioDeviceInfo, AudioStreamStats};
 use crate::audio::playback::callback::BlockMixer;
+use crate::audio::playback::OpenDeviceInfo;
+
+/// Serializa las enumeraciones ASIO: `cpal`/ASIO carga un único driver global a la vez y dos consultas
+/// simultáneas (p. ej. `audio_list_devices` + `audio_get_routing` al abrir Ajustes de audio) chocan con
+/// `DriverAlreadyExists`. Nunca se toma en el callback de audio ni se retiene a través de un `.await`.
+static ASIO_PROBE_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn lock_asio_probe() -> MutexGuard<'static, ()> {
+    ASIO_PROBE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// En ASIO, mientras nuestra propia reproducción está sonando con un stream abierto, NO se sondea COM/ASIO
+/// (el driver activo ya ocupa la única instancia global y `cpal` devolvería una lista vacía por
+/// `DriverAlreadyExists`, además de evitar perturbar un directo).
+pub fn should_skip_asio_probe(
+    target_host: &str,
+    open: Option<&OpenDeviceInfo>,
+    is_playing: bool,
+    disconnected: bool,
+) -> bool {
+    is_asio_host(target_host)
+        && is_playing
+        && !disconnected
+        && open.is_some_and(|o| is_asio_host(&o.host))
+}
+
+/// Construye un `AudioDeviceInfo` a partir del dispositivo realmente abierto (enriquecido con la caché si existe).
+pub fn open_device_to_info(open: &OpenDeviceInfo, cached: Option<&AudioDeviceInfo>) -> AudioDeviceInfo {
+    let mut rates = cached
+        .map(|c| c.supported_sample_rates.clone())
+        .unwrap_or_default();
+    if !rates.contains(&open.sample_rate) {
+        rates.push(open.sample_rate);
+        rates.sort_unstable();
+    }
+    AudioDeviceInfo {
+        id: open.name.clone(),
+        name: open.name.clone(),
+        host: open.host.clone(),
+        is_default: cached.map_or(true, |c| c.is_default),
+        channels: open.channels,
+        default_sample_rate: open.sample_rate,
+        supported_sample_rates: rates,
+        min_buffer_size: cached.and_then(|c| c.min_buffer_size),
+        max_buffer_size: cached.and_then(|c| c.max_buffer_size),
+        sample_format: cached
+            .map(|c| c.sample_format.clone())
+            .unwrap_or_else(|| "ASIO".to_string()),
+    }
+}
+
+/// Garantiza que un dispositivo ASIO abierto y sano siga figurando como conectado aunque `cpal` omita
+/// listarlo por `DriverAlreadyExists`.
+pub fn merge_open_asio_device(
+    mut listed: Vec<AudioDeviceInfo>,
+    target_host: &str,
+    open: Option<&OpenDeviceInfo>,
+    disconnected: bool,
+    cached: &[AudioDeviceInfo],
+) -> Vec<AudioDeviceInfo> {
+    if !is_asio_host(target_host) || disconnected {
+        return listed;
+    }
+    let Some(open_dev) = open.filter(|o| is_asio_host(&o.host)) else {
+        return listed;
+    };
+    if !listed.iter().any(|d| d.name == open_dev.name) {
+        let cached_match = cached.iter().find(|d| d.name == open_dev.name);
+        listed.insert(0, open_device_to_info(open_dev, cached_match));
+    }
+    listed
+}
+
+/// Resuelve los canales de un dispositivo consultado para ruteo: si el sondeo de `cpal` no lo vio porque ya
+/// está abierto en nuestro propio stream (típico en ASIO), usa los canales reales del stream abierto.
+pub fn resolve_probed_channels(
+    probed: Option<u16>,
+    target_host: &str,
+    requested_name: Option<&str>,
+    open: Option<&OpenDeviceInfo>,
+    disconnected: bool,
+) -> Option<u16> {
+    if probed.is_some() {
+        return probed;
+    }
+    if disconnected {
+        return None;
+    }
+    let open_dev = open?;
+    if !open_dev.host.eq_ignore_ascii_case(target_host.trim()) {
+        return None;
+    }
+    let matches_name = match requested_name {
+        Some(name) => open_dev.name == name,
+        None => true,
+    };
+    matches_name.then_some(open_dev.channels)
+}
 
 /// Fotogramas por trozo del búfer auxiliar preasignado al convertir `f32` a `i32`/`i24`/`i16`/`u16`/`f64`.
 const CONVERT_CHUNK_FRAMES: usize = 4096;
@@ -58,6 +156,7 @@ pub fn resolve_host(host_name: Option<&str>) -> Result<cpal::Host, String> {
 /// Busca el dispositivo de salida elegido dentro del host sin sustituirlo nunca por el predeterminado si falta.
 pub fn find_output_device(host: &cpal::Host, device_name: Option<&str>) -> Result<(cpal::Device, String), String> {
     let host_label = host.id().name();
+    let _asio_guard = is_asio_host(host_label).then(lock_asio_probe);
     match device_name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => {
             let devices = host.output_devices().map_err(|e| e.to_string())?;
@@ -571,5 +670,54 @@ mod tests {
         );
         let asio = resolve_host(Some("ASIO")).expect("ASIO debe resolverse con la característica `asio`");
         assert!(asio.id().name().eq_ignore_ascii_case("asio"));
+    }
+
+    #[test]
+    fn test_asio_abierto_no_aparece_desconectado_al_reproducir() {
+        let open = OpenDeviceInfo {
+            host: "ASIO".to_string(),
+            name: "UMC ASIO Driver".to_string(),
+            sample_rate: 44_100,
+            channels: 4,
+            requested_host: "ASIO".to_string(),
+            requested_name: Some("UMC ASIO Driver".to_string()),
+        };
+        let cached = vec![AudioDeviceInfo {
+            id: "UMC ASIO Driver".to_string(),
+            name: "UMC ASIO Driver".to_string(),
+            host: "ASIO".to_string(),
+            is_default: true,
+            channels: 4,
+            default_sample_rate: 44_100,
+            supported_sample_rates: vec![44_100, 48_000, 96_000],
+            min_buffer_size: Some(64),
+            max_buffer_size: Some(2048),
+            sample_format: "i32".to_string(),
+        }];
+
+        // Mientras reproduce en ASIO, se omite el sondeo COM/ASIO y se mantiene el dispositivo abierto.
+        assert!(should_skip_asio_probe("ASIO", Some(&open), true, false));
+        assert!(!should_skip_asio_probe("ASIO", Some(&open), false, false));
+        assert!(!should_skip_asio_probe("ASIO", Some(&open), true, true));
+        assert!(!should_skip_asio_probe("WASAPI", Some(&open), true, false));
+
+        // Aunque `cpal` devuelva lista vacía por DriverAlreadyExists, el dispositivo abierto aparece conectado con sus 4 salidas.
+        let merged = merge_open_asio_device(Vec::new(), "ASIO", Some(&open), false, &cached);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "UMC ASIO Driver");
+        assert_eq!(merged[0].channels, 4);
+        assert_eq!(merged[0].default_sample_rate, 44_100);
+        assert_eq!(merged[0].supported_sample_rates, vec![44_100, 48_000, 96_000]);
+        assert_eq!(merged[0].sample_format, "i32");
+
+        // Si realmente se desconectó físicamente, NO se finge conectado.
+        let when_unplugged = merge_open_asio_device(Vec::new(), "ASIO", Some(&open), true, &cached);
+        assert!(when_unplugged.is_empty());
+
+        // El ruteo también reconoce las 4 salidas del dispositivo ASIO abierto.
+        assert_eq!(resolve_probed_channels(None, "ASIO", Some("UMC ASIO Driver"), Some(&open), false), Some(4));
+        assert_eq!(resolve_probed_channels(None, "ASIO", Some("Otro ASIO"), Some(&open), false), None);
+        assert_eq!(resolve_probed_channels(None, "ASIO", Some("UMC ASIO Driver"), Some(&open), true), None);
+        assert_eq!(resolve_probed_channels(Some(2), "WASAPI", Some("Altavoces"), Some(&open), false), Some(2));
     }
 }

@@ -29,8 +29,60 @@ pub async fn audio_list_hosts() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub async fn audio_list_devices(host: Option<String>) -> Result<Vec<AudioDeviceInfo>, String> {
-    output::list_devices(host.as_deref())
+pub async fn audio_list_devices(
+    state: State<'_, AudioEngineState>,
+    host: Option<String>,
+) -> Result<Vec<AudioDeviceInfo>, String> {
+    let target_host = host::normalize_host_name(host.as_deref());
+    let open = state.playback.open_device.lock().unwrap().clone();
+    let disconnected = state
+        .playback
+        .device_disconnected
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let is_playing = state
+        .playback
+        .is_playing
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    // En ASIO, un stream abierto ocupa la única instancia global del driver: mientras reproduce no se sondea
+    // COM/ASIO (devolvería lista vacía por DriverAlreadyExists y mostraría el dispositivo como desconectado).
+    if host::should_skip_asio_probe(&target_host, open.as_ref(), is_playing, disconnected) {
+        let cached = state.cached_asio_devices.lock().unwrap().clone();
+        return Ok(host::merge_open_asio_device(
+            Vec::new(),
+            &target_host,
+            open.as_ref(),
+            disconnected,
+            &cached,
+        ));
+    }
+
+    // En pausa (sin reproducir ni cola de pad), si nuestro stream inactivo retiene un driver ASIO se libera
+    // brevemente para que CPAL pueda enumerar todas las interfaces ASIO disponibles (p. ej. al cambiar de interfaz).
+    if host::is_asio_host(&target_host)
+        && open.as_ref().is_some_and(|o| host::is_asio_host(&o.host))
+        && !is_playing
+        && !state.playback.pad.is_tail_active()
+    {
+        state.playback.release_stream().await;
+    }
+
+    let listed = output::list_devices(Some(&target_host))?;
+    if host::is_asio_host(&target_host) {
+        let mut cached_guard = state.cached_asio_devices.lock().unwrap();
+        if !listed.is_empty() {
+            *cached_guard = listed.clone();
+        }
+        let merged = host::merge_open_asio_device(
+            listed,
+            &target_host,
+            open.as_ref(),
+            disconnected,
+            &cached_guard,
+        );
+        return Ok(merged);
+    }
+    Ok(listed)
 }
 
 #[tauri::command]
@@ -628,13 +680,43 @@ async fn resolve_target_host(state: &AudioEngineState, host: Option<String>) -> 
 }
 
 /// Canales de salida del dispositivo indicado (o del predeterminado) en el host pedido. `Ok(None)` = no conectado.
-fn probe_output_device(host_name: Option<&str>, device_name: Option<&str>) -> Result<(String, Option<u16>), String> {
+fn probe_output_device(
+    state: &AudioEngineState,
+    host_name: Option<&str>,
+    device_name: Option<&str>,
+) -> Result<(String, Option<u16>), String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let normalized = host::normalize_host_name(host_name);
+    let open = state.playback.open_device.lock().unwrap().clone();
+    let disconnected = state
+        .playback
+        .device_disconnected
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    // Si se consulta justo el dispositivo ASIO que ya tenemos abierto y sano, usamos sus canales reales sin
+    // sondear COM/ASIO (evita DriverAlreadyExists y nunca interfiere con el audio en vivo).
+    if host::is_asio_host(&normalized) {
+        if let Some(ch) = host::resolve_probed_channels(None, &normalized, device_name, open.as_ref(), disconnected) {
+            let resolved_host = open
+                .as_ref()
+                .map(|o| o.host.clone())
+                .unwrap_or(normalized);
+            return Ok((resolved_host, Some(ch)));
+        }
+        let is_playing = state
+            .playback
+            .is_playing
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if host::should_skip_asio_probe(&normalized, open.as_ref(), is_playing, disconnected) {
+            return Ok((normalized, None));
+        }
+    }
+
     let Ok(host) = host::resolve_host(Some(&normalized)) else {
         return Ok((normalized, None));
     };
     let resolved_host = host.id().name().to_string();
+    let _asio_guard = host::is_asio_host(&resolved_host).then(host::lock_asio_probe);
     let device = match device_name {
         Some(name) => host
             .output_devices()
@@ -642,7 +724,8 @@ fn probe_output_device(host_name: Option<&str>, device_name: Option<&str>) -> Re
             .find(|d| output::get_device_name(d) == name),
         None => host.default_output_device(),
     };
-    let channels = device.and_then(|d| d.default_output_config().ok().map(|c| c.channels()));
+    let probed = device.and_then(|d| d.default_output_config().ok().map(|c| c.channels()));
+    let channels = host::resolve_probed_channels(probed, &resolved_host, device_name, open.as_ref(), disconnected);
     Ok((resolved_host, channels))
 }
 
@@ -679,7 +762,7 @@ fn build_routing_info(
     host_name: Option<&str>,
     device_name: Option<String>,
 ) -> Result<RoutingInfo, String> {
-    let (host, channels) = probe_output_device(host_name, device_name.as_deref())?;
+    let (host, channels) = probe_output_device(state, host_name, device_name.as_deref())?;
     let found = channels.is_some();
     let channels = channels.unwrap_or(0);
     let key = routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)"));
@@ -712,8 +795,12 @@ fn build_routing_info(
     })
 }
 
-fn routing_key_for(host_name: Option<&str>, device_name: &Option<String>) -> Result<String, String> {
-    let (host, _) = probe_output_device(host_name, device_name.as_deref())?;
+fn routing_key_for(
+    state: &AudioEngineState,
+    host_name: Option<&str>,
+    device_name: &Option<String>,
+) -> Result<String, String> {
+    let (host, _) = probe_output_device(state, host_name, device_name.as_deref())?;
     Ok(routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)")))
 }
 
@@ -736,7 +823,7 @@ pub async fn audio_set_routing(
     config: routing::RoutingConfig,
 ) -> Result<RoutingInfo, String> {
     let target_host = resolve_target_host(&state, host).await;
-    let (resolved_host, channels) = probe_output_device(Some(&target_host), device_name.as_deref())?;
+    let (resolved_host, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
     let channels = channels.ok_or_else(|| {
         format!(
             "El dispositivo «{}» ({}) no está conectado: conéctalo para guardar su ruteo.",
@@ -769,8 +856,8 @@ pub async fn audio_reset_routing(
     device_name: Option<String>,
 ) -> Result<RoutingInfo, String> {
     let target_host = resolve_target_host(&state, host).await;
-    let (_, channels) = probe_output_device(Some(&target_host), device_name.as_deref())?;
-    let key = routing_key_for(Some(&target_host), &device_name)?;
+    let (_, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
+    let key = routing_key_for(&state, Some(&target_host), &device_name)?;
     if let Some(ch) = channels {
         state.playback.apply_routing(&key, &routing::RouteTable::from_config(&routing::propose(ch)))?;
     }

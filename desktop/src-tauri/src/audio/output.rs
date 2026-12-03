@@ -231,6 +231,8 @@ pub struct AudioEngineState {
     pub loudness: Arc<LoudnessQueue>,
     /// Ruteo de salidas guardado por dispositivo (`audio_routing.json`).
     pub routing_store: std::sync::Mutex<RoutingStore>,
+    /// Última lista conocida de dispositivos ASIO (para conservar metadatos mientras un stream ASIO está abierto).
+    pub cached_asio_devices: std::sync::Mutex<Vec<AudioDeviceInfo>>,
 }
 
 impl AudioEngineState {
@@ -250,6 +252,7 @@ impl AudioEngineState {
             playback,
             loudness,
             routing_store: std::sync::Mutex::new(routing_store),
+            cached_asio_devices: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -339,6 +342,8 @@ pub fn list_hosts() -> Vec<String> {
 
 pub fn list_devices(host_name: Option<&str>) -> Result<Vec<AudioDeviceInfo>, String> {
     let host = crate::audio::host::resolve_host(host_name)?;
+    let _asio_guard = crate::audio::host::is_asio_host(host.id().name())
+        .then(crate::audio::host::lock_asio_probe);
 
     let default_device_name = host.default_output_device().map(|d| get_device_name(&d));
     let devices = host.output_devices().map_err(|e| e.to_string())?;
