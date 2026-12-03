@@ -47,6 +47,8 @@
     "allow-audio-get-routing",
     "allow-audio-set-routing",
     "allow-audio-reset-routing",
+    "allow-audio-save-routing-profile",
+    "allow-audio-delete-routing-profile",
     "allow-audio-configure-song",
     "allow-audio-preload-project",
     "allow-audio-set-master-gains",

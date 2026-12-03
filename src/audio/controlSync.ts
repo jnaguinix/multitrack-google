@@ -10,7 +10,7 @@
  */
 import type { SongProject, TrackChannel } from '../types/project';
 import { panToEngine } from '../utils/panScale';
-import { engineBus } from '../utils/instrumentCatalog';
+import { engineBus, trackRouteCategory } from '../utils/instrumentCatalog';
 import { isPadOnlySong, padConfigFromProject } from '../utils/padSong';
 import { flightRecorder, type FlightRecorder } from '../utils/flightRecorder';
 import { ControlQueue, type ControlOp, type InvokeFn } from './controlQueue';
@@ -25,6 +25,8 @@ export interface EngineTrackControl {
   muted: boolean;
   soloed: boolean;
   bus: string;
+  /** Categoría de instrumento para el ruteo por salidas (`piano`, `bajo`, `click`…). */
+  category?: string;
   /** «Aur.»: la pista también va a los auriculares. */
   monitor?: boolean;
   /** «Int.»: la pista suena únicamente en los auriculares (sin salir a Main). */
@@ -63,6 +65,7 @@ export interface TrackDesired {
   cueGain: number;
   cueMuted: boolean;
   bus: 'main' | 'click' | 'guide';
+  category: string;
 }
 
 const GAIN_TOLERANCE = 1e-4;
@@ -83,6 +86,7 @@ export function desiredTrack(t: TrackChannel): TrackDesired {
     cueGain: Number.isFinite(t.cueGain) ? (t.cueGain as number) : 1,
     cueMuted: Boolean(t.cueMuted),
     bus: engineBus(t),
+    category: trackRouteCategory(t),
   };
 }
 
@@ -101,11 +105,12 @@ export function initialTrackControl(t: TrackChannel) {
     cueGain: d.cueGain,
     cueMuted: d.cueMuted,
     bus: d.bus,
+    category: d.category,
   };
 }
 
-type TrackField = 'gain' | 'pan' | 'muted' | 'soloed' | 'monitor' | 'monitorOnly' | 'splitSequence' | 'cueGain' | 'cueMuted' | 'bus';
-const TRACK_FIELDS: readonly TrackField[] = ['gain', 'pan', 'muted', 'soloed', 'monitor', 'monitorOnly', 'splitSequence', 'cueGain', 'cueMuted', 'bus'];
+type TrackField = 'gain' | 'pan' | 'muted' | 'soloed' | 'monitor' | 'monitorOnly' | 'splitSequence' | 'cueGain' | 'cueMuted' | 'bus' | 'category';
+const TRACK_FIELDS: readonly TrackField[] = ['gain', 'pan', 'muted', 'soloed', 'monitor', 'monitorOnly', 'splitSequence', 'cueGain', 'cueMuted', 'bus', 'category'];
 
 const sameGain = (a: number, b: number) => Math.abs(a - b) <= GAIN_TOLERANCE;
 
@@ -271,6 +276,7 @@ export function findTrackMismatches(desired: readonly TrackDesired[], actual: re
     if (a.cueGain !== undefined && !sameGain(a.cueGain, d.cueGain)) fields.push('cueGain');
     if (a.cueMuted !== undefined && a.cueMuted !== d.cueMuted) fields.push('cueMuted');
     if (a.bus !== d.bus) fields.push('bus');
+    if (a.category !== undefined && a.category !== d.category) fields.push('category');
     if (fields.length > 0) out.push({ trackId: d.id, fields, desired: d, actual: a });
   }
   return out;

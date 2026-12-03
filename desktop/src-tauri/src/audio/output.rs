@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use crate::audio::instrument_routing::InstrumentRoutingStore;
 use crate::audio::loudness::LoudnessQueue;
 use crate::audio::playback::PlaybackEngine;
-use crate::audio::routing::RoutingStore;
 
 /// Elige la configuración de salida del dispositivo.
 ///
@@ -229,8 +229,8 @@ pub struct AudioEngineState {
     pub playback: Arc<PlaybackEngine>,
     /// Cola de análisis de sonoridad (un hilo, en segundo plano; se detiene mientras suena algo).
     pub loudness: Arc<LoudnessQueue>,
-    /// Ruteo de salidas guardado por dispositivo (`audio_routing.json`).
-    pub routing_store: std::sync::Mutex<RoutingStore>,
+    /// Ruteo de salidas y perfiles por dispositivo (`audio_routing.json`, v2 con migración desde v1).
+    pub routing_store: std::sync::Mutex<InstrumentRoutingStore>,
     /// Última lista conocida de dispositivos ASIO (para conservar metadatos mientras un stream ASIO está abierto).
     pub cached_asio_devices: std::sync::Mutex<Vec<AudioDeviceInfo>>,
 }
@@ -238,7 +238,7 @@ pub struct AudioEngineState {
 impl AudioEngineState {
     pub fn new(settings_path: PathBuf) -> Self {
         let initial_settings = load_settings_from_disk(&settings_path).unwrap_or_default();
-        let routing_store = RoutingStore::load(&settings_path.with_file_name("audio_routing.json"));
+        let routing_store = InstrumentRoutingStore::load(&settings_path.with_file_name("audio_routing.json"));
         let stats = Arc::new(AudioStreamStats::default());
         let playback = Arc::new(PlaybackEngine::new(Arc::clone(&stats)));
         let loudness = Arc::new(LoudnessQueue::new(Arc::clone(&playback.is_playing)));

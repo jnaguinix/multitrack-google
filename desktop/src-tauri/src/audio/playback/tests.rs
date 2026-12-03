@@ -1090,6 +1090,7 @@
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
                 bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+                category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
                 consumer: Arc::new(std::sync::Mutex::new(cons)),
                 stop_signal: Arc::new(AtomicBool::new(false)),
                 seek_request: Arc::new(AtomicI64::new(-1)),
@@ -1117,6 +1118,7 @@
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
                 bus: Arc::clone(&t.bus),
+                category: Arc::clone(&t.category),
                 meter: Arc::clone(&t.meter),
                 eof: Arc::clone(&t.eof),
                 flush_done: Arc::clone(&t.flush_done),
@@ -2298,6 +2300,107 @@
     }
 
     #[tokio::test]
+    async fn test_ruteo_por_instrumentos_umc404hd_en_tiempo_real_y_cero_asignaciones() {
+        use crate::audio::instrument_routing::{
+            CategoryRouteTable, InstrumentRoutingConfig, OutputBlock, RouteCategory,
+        };
+
+        let dir = escribir_cache_lr(
+            "umc404_cat",
+            &[
+                ("piano", 288_000, 10_000, 2_000),  // estéreo asimétrico L != R
+                ("bajo", 288_000, 8_000, 4_000),    // estéreo -> downmix mono en Salida 3
+                ("organo", 288_000, 0, 6_000),      // no asignado explícito -> RestoMusica en Salida 1–2
+                ("click", 288_000, 12_000, 12_000), // Click -> Salida 4
+            ],
+        );
+        let engine = motor_de_prueba();
+        let cfg = InstrumentRoutingConfig {
+            channels: 4,
+            blocks: vec![
+                OutputBlock::stereo(0, 1, &[RouteCategory::Piano, RouteCategory::RestoMusica]),
+                OutputBlock::mono(2, &[RouteCategory::Bajo, RouteCategory::Bateria]),
+                OutputBlock::mono(3, &[RouteCategory::Click, RouteCategory::Guia, RouteCategory::Monitor]),
+            ],
+            allow_mixed: false,
+            custom: true,
+            active_profile_id: Some("umc404hd".to_string()),
+        };
+        engine.category_routing.store(&CategoryRouteTable::from_config(&cfg));
+        engine.category_routing_active.store(true, Ordering::Release);
+
+        let mut c_piano = control_inicial("piano", 1.0, 0, false, "main");
+        c_piano.category = Some("piano".to_string());
+        let mut c_bajo = control_inicial("bajo", 1.0, 0, false, "main");
+        c_bajo.category = Some("bajo".to_string());
+        let mut c_organo = control_inicial("organo", 1.0, 0, false, "main");
+        c_organo.category = Some("organo".to_string());
+        let mut c_click = control_inicial("click", 1.0, 0, false, "click");
+        c_click.category = Some("click".to_string());
+
+        engine
+            .load_project_with_controls(
+                dir.as_path(),
+                "umc404_cat",
+                48_000,
+                None,
+                None,
+                None,
+                None,
+                Some(vec![c_piano, c_bajo, c_organo, c_click]),
+            )
+            .await
+            .unwrap();
+        engine.is_playing.store(true, Ordering::SeqCst);
+
+        // Esperar llenado y calentar primer bloque (crea BlockMixer fuera de la medición de allocs).
+        let _ = picos_por_canal(&engine, 4, 20);
+        let mut buf = vec![0.0f32; 512 * 4];
+        let allocs = crate::alloc_probe::count_allocs(|| {
+            engine.simulate_callback_block(&mut buf, 4);
+        });
+        assert_eq!(allocs, 0, "el ruteo por instrumento en BlockMixer::process debe hacer 0 asignaciones");
+
+        // Mute a todos menos Bajo: debe sonar SOLO en Salida 3 (índice 2) en mono compensado.
+        engine.set_track_controls("piano", None, None, Some(true), None, None).await;
+        engine.set_track_controls("organo", None, None, Some(true), None, None).await;
+        engine.set_track_controls("click", None, None, Some(true), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_bajo = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_bajo[0], 0.0, "Bajo no debe sonar en Salida 1: {solo_bajo:?}");
+        assert_eq!(solo_bajo[1], 0.0, "Bajo no debe sonar en Salida 2: {solo_bajo:?}");
+        assert!(solo_bajo[2] > 1e-3, "Bajo debe sonar en Salida 3 (Mono): {solo_bajo:?}");
+        assert_eq!(solo_bajo[3], 0.0, "Bajo no debe colarse en Salida 4 (Click): {solo_bajo:?}");
+
+        // Activar Int. en Bajo: sale de Salida 3 y pasa exclusivamente a Salida 4 (Monitor).
+        engine.set_track_monitor_only("bajo", true).await;
+        asentar_picos(&engine, 4);
+        let bajo_int = picos_por_canal(&engine, 4, 60);
+        assert_eq!(bajo_int[2], 0.0, "Bajo en Int. deja de salir a Salida 3: {bajo_int:?}");
+        assert!(bajo_int[3] > 1e-3, "Bajo en Int. suena en Salida 4 (Monitor): {bajo_int:?}");
+
+        // Solo Click activo: únicamente en Salida 4, cero en salidas de música 1, 2 y 3.
+        engine.set_track_controls("bajo", None, None, Some(true), None, None).await;
+        engine.set_track_controls("click", None, None, Some(false), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_click = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_click[0], 0.0);
+        assert_eq!(solo_click[1], 0.0);
+        assert_eq!(solo_click[2], 0.0);
+        assert!(solo_click[3] > 1e-3, "Click debe sonar en Salida 4: {solo_click:?}");
+
+        // Solo Órgano (no listado explícitamente -> RestoMusica -> Salida 1–2 Estéreo, canal R únicamente).
+        engine.set_track_controls("click", None, None, Some(true), None, None).await;
+        engine.set_track_controls("organo", None, None, Some(false), None, None).await;
+        asentar_picos(&engine, 4);
+        let solo_organo = picos_por_canal(&engine, 4, 60);
+        assert_eq!(solo_organo[0], 0.0, "Órgano solo en R debe respetar estéreo L=0: {solo_organo:?}");
+        assert!(solo_organo[1] > 1e-3, "Órgano cae a RestoMusica en Salida 2 (R): {solo_organo:?}");
+        assert_eq!(solo_organo[2], 0.0);
+        assert_eq!(solo_organo[3], 0.0);
+    }
+
+    #[tokio::test]
     async fn test_monitor_respeta_mute_y_el_volumen_general() {
         // 2 salidas: auriculares a la izquierda (0), música a la derecha (1).
         let engine = solo_monitor("mon_mute", &proponer_ruteo(2)).await;
@@ -2836,6 +2939,7 @@
                 cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(false)),
                 bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+                category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
                 consumer: Arc::new(std::sync::Mutex::new(cons)),
                 stop_signal: Arc::new(AtomicBool::new(false)),
                 seek_request: Arc::new(AtomicI64::new(-1)),
@@ -2862,6 +2966,7 @@
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
                 bus: Arc::clone(&t.bus),
+                category: Arc::clone(&t.category),
                 meter: Arc::clone(&t.meter),
                 eof: Arc::clone(&t.eof),
                 flush_done: Arc::clone(&t.flush_done),
@@ -2994,6 +3099,7 @@
             muted: Some(muted),
             soloed: Some(false),
             bus: Some(bus.to_string()),
+            category: None,
             monitor: Some(false),
             monitor_only: Some(false),
             split_sequence: Some(false),
@@ -3101,6 +3207,7 @@
             cue_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             cue_muted: Arc::new(AtomicBool::new(false)),
             bus: Arc::new(AtomicU8::new(TrackBus::Main as u8)),
+            category: Arc::new(AtomicU8::new(crate::audio::instrument_routing::RouteCategory::Otros as u8)),
             meter: Arc::new(PeakMeter::default()),
             eof: Arc::new(AtomicBool::new(false)),
             flush_done: Arc::new(AtomicU64::new(0)),

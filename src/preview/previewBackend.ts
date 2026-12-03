@@ -8,7 +8,14 @@
 import type { SongProject } from '../types/project';
 import { createSampleLibrary, PREVIEW_SAMPLE_RATE } from './fixtures';
 import { previewInvoke as remotePreviewInvoke } from '../../desktop/frontend/previewInvoke';
-import { proposeRouting, validateRouting, type RoutingConfig, type RoutingInfo } from '../../desktop/frontend/routing';
+import {
+  proposeInstrumentRouting,
+  trackRouteCategory,
+  validateInstrumentRouting,
+  type InstrumentRoutingConfig,
+  type RoutingInfo,
+  type RoutingProfile,
+} from '../../desktop/frontend/routingModel';
 
 type Args = Record<string, any> | undefined;
 
@@ -31,6 +38,7 @@ interface TrackControl {
   cueGain: number;
   cueMuted: boolean;
   bus: string;
+  category: string;
 }
 
 const SCAN_NAMES = [
@@ -66,10 +74,35 @@ function scannedFolder() {
   };
 }
 
-const savedRouting = new Map<string, RoutingConfig>();
+const savedRouting = new Map<string, InstrumentRoutingConfig>();
+let savedProfiles: RoutingProfile[] = [
+  {
+    id: 'umc404hd',
+    name: 'UMC404HD',
+    channels: 4,
+    blocks: [
+      { channels: [0, 1], items: ['piano', 'strings', 'guitarra', 'pad', 'voz', 'restoMusica'] },
+      { channels: [2], items: ['bajo', 'bateria'] },
+      { channels: [3], items: ['click', 'guia', 'monitor'] },
+    ],
+    allowMixed: false,
+  },
+];
+
+// Pre-asigna el perfil UMC404HD a la interfaz de 4 salidas de vista previa
+savedRouting.set('asio|UMC ASIO Driver (vista previa)', {
+  channels: 4,
+  blocks: savedProfiles[0].blocks.map((b) => ({ channels: [...b.channels], items: [...b.items] })),
+  allowMixed: false,
+  custom: true,
+  activeProfileId: 'umc404hd',
+});
+
 const deviceChannels = (name: string | null, hostName = 'WASAPI') => {
-  if (hostName.toUpperCase() === 'ASIO' || (name && name.includes('ASIO'))) return 8;
-  return name && name.includes('4 salidas') ? 4 : 2;
+  if (name && name.includes('Focusrite')) return 8;
+  if (name && (name.includes('UMC') || name.includes('4 salidas'))) return 4;
+  if (hostName.toUpperCase() === 'ASIO') return 4;
+  return 2;
 };
 
 function routingInfo(name: string | null, hostName = 'WASAPI'): RoutingInfo {
@@ -78,15 +111,19 @@ function routingInfo(name: string | null, hostName = 'WASAPI'): RoutingInfo {
   const key = `${host.toLowerCase()}|${name ?? ''}`;
   const saved = savedRouting.get(key);
   const stale = Boolean(saved && saved.channels !== channels);
-  const config = saved && !stale ? saved : proposeRouting(channels);
-  const issues = validateRouting(config, channels);
+  const config = saved && !stale ? saved : proposeInstrumentRouting(channels);
+  const issues = validateInstrumentRouting(config, channels);
   return {
     deviceName: name,
     host,
     deviceFound: true,
     channels,
     config,
-    proposed: proposeRouting(channels),
+    proposed: proposeInstrumentRouting(channels),
+    profiles: savedProfiles.map((p) => ({
+      ...p,
+      blocks: p.blocks.map((b) => ({ channels: [...b.channels], items: [...b.items] })),
+    })),
     saved: Boolean(saved && !stale),
     stale,
     valid: issues.length === 0,
@@ -95,16 +132,16 @@ function routingInfo(name: string | null, hostName = 'WASAPI'): RoutingInfo {
       host === 'ASIO'
         ? [
             `Modo ASIO directo (${channels} salidas independientes). Acceso de baja latencia directo a la interfaz.`,
-            'Comprueba cada canal con el tono de prueba antes de un servicio.',
+            'Comprueba cada salida con el botón «Probar» antes de un servicio.',
           ]
         : channels <= 2
           ? [
-              'Windows (WASAPI compartido) solo expone los canales que declara el controlador. Para usar más canales hace falta ASIO o un formato multicanal configurado en Windows.',
-              'Comprueba cada canal con el tono de prueba antes de un servicio.',
+              'Windows (WASAPI compartido) solo expone los canales que declara el controlador. Para usar más salidas hace falta ASIO o un formato multicanal en Windows.',
+              'Comprueba cada salida con el botón «Probar» antes de un servicio.',
             ]
           : [
-              `Windows expone ${channels} canales de salida en este dispositivo. Una salida de audífonos que solo replica a otra no se distingue por software.`,
-              'Comprueba cada canal con el tono de prueba antes de un servicio.',
+              `Windows expone ${channels} salidas independientes en este dispositivo. Una salida de audífonos que solo replica a otra no se distingue por software.`,
+              'Comprueba cada salida con el botón «Probar» antes de un servicio.',
             ],
     summary: '',
   };
@@ -353,7 +390,7 @@ export function createPreviewBackend() {
       vamping = false;
       loopRange = null;
       controls.clear();
-      for (const t of song?.tracks ?? []) controls.set(t.id, { gain: t.gain, pan: Math.round(t.pan * 100), muted: t.muted, soloed: t.soloed, monitor: Boolean(t.monitor), monitorOnly: Boolean(t.monitorOnly), splitSequence: Boolean(t.splitSequence), cueGain: t.cueGain ?? 1, cueMuted: Boolean(t.cueMuted), bus: 'main' });
+      for (const t of song?.tracks ?? []) controls.set(t.id, { gain: t.gain, pan: Math.round(t.pan * 100), muted: t.muted, soloed: t.soloed, monitor: Boolean(t.monitor), monitorOnly: Boolean(t.monitorOnly), splitSequence: Boolean(t.splitSequence), cueGain: t.cueGain ?? 1, cueMuted: Boolean(t.cueMuted), bus: 'main', category: trackRouteCategory(t) });
       const trackPeaks: Record<string, number[]> = {};
       for (const t of song?.tracks ?? []) trackPeaks[t.id] = t.peaks;
       return {
@@ -413,7 +450,7 @@ export function createPreviewBackend() {
 
     // ---- Motor: mezcla
     audio_set_track_controls: (a) => {
-      const c = controls.get(a?.trackId) ?? { gain: 1, pan: 0, muted: false, soloed: false, monitor: false, monitorOnly: false, splitSequence: false, cueGain: 1, cueMuted: false, bus: 'main' };
+      const c = controls.get(a?.trackId) ?? { gain: 1, pan: 0, muted: false, soloed: false, monitor: false, monitorOnly: false, splitSequence: false, cueGain: 1, cueMuted: false, bus: 'main', category: 'otros' };
       if (a?.gain != null) c.gain = a.gain;
       if (a?.monitor != null) c.monitor = Boolean(a.monitor);
       if (a?.monitorOnly != null) c.monitorOnly = Boolean(a.monitorOnly);
@@ -421,6 +458,7 @@ export function createPreviewBackend() {
       if (a?.cueGain != null) c.cueGain = a.cueGain;
       if (a?.cueMuted != null) c.cueMuted = Boolean(a.cueMuted);
       if (a?.bus != null) c.bus = a.bus;
+      if (a?.category != null) c.category = a.category;
       if (a?.pan != null) c.pan = a.pan;
       if (a?.muted != null) c.muted = a.muted;
       if (a?.soloed != null) c.soloed = a.soloed;
@@ -492,10 +530,22 @@ export function createPreviewBackend() {
       String(a?.host ?? '').toUpperCase() === 'ASIO'
         ? [
             {
+              id: 'UMC ASIO Driver (vista previa)',
+              name: 'UMC ASIO Driver (vista previa)',
+              host: 'ASIO',
+              isDefault: true,
+              channels: 4,
+              defaultSampleRate: 48000,
+              supportedSampleRates: [44100, 48000, 96000],
+              minBufferSize: 64,
+              maxBufferSize: 2048,
+              sampleFormat: 'i32',
+            },
+            {
               id: 'Focusrite USB ASIO (vista previa)',
               name: 'Focusrite USB ASIO (vista previa)',
               host: 'ASIO',
-              isDefault: true,
+              isDefault: false,
               channels: 8,
               defaultSampleRate: 48000,
               supportedSampleRates: [44100, 48000, 96000],
@@ -536,15 +586,30 @@ export function createPreviewBackend() {
       const name = a?.deviceName ?? null;
       const ch = deviceChannels(name, hostName);
       const key = `${hostName.toLowerCase()}|${name ?? ''}`;
-      const cfg = { ...(a?.config as RoutingConfig), custom: true };
-      if (validateRouting(cfg, ch).length === 0) savedRouting.set(key, cfg);
+      const cfg = { ...(a?.config as InstrumentRoutingConfig), custom: true };
+      const issues = validateInstrumentRouting(cfg, ch);
+      if (issues.length === 0) savedRouting.set(key, cfg);
       const info = routingInfo(name, hostName);
-      return validateRouting(cfg, ch).length === 0 ? info : { ...info, config: cfg, valid: false, issues: validateRouting(cfg, ch) };
+      return issues.length === 0 ? info : { ...info, config: cfg, valid: false, issues };
     },
     audio_reset_routing: (a) => {
       const hostName = String(a?.host ?? settings.host ?? 'WASAPI');
       savedRouting.delete(`${hostName.toLowerCase()}|${a?.deviceName ?? ''}`);
       return routingInfo(a?.deviceName ?? null, hostName);
+    },
+    audio_save_routing_profile: (a) => {
+      const profile = a?.profile as RoutingProfile;
+      if (profile && profile.id) {
+        const idx = savedProfiles.findIndex((p) => p.id === profile.id);
+        if (idx >= 0) savedProfiles[idx] = profile;
+        else savedProfiles = [...savedProfiles, profile];
+      }
+      return [...savedProfiles];
+    },
+    audio_delete_routing_profile: (a) => {
+      const id = String(a?.profileId ?? '');
+      savedProfiles = savedProfiles.filter((p) => p.id !== id);
+      return [...savedProfiles];
     },
     audio_reopen_stream: () => null,
     audio_test_tone: () => null,

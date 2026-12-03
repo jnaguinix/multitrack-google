@@ -305,6 +305,11 @@ impl PlaybackEngine {
                     muted: trk.muted.load(Ordering::Relaxed),
                     soloed: trk.soloed.load(Ordering::Relaxed),
                     bus: TrackBus::from_u8(trk.bus.load(Ordering::Relaxed)).name().to_string(),
+                    category: crate::audio::instrument_routing::RouteCategory::from_u8(
+                        trk.category.load(Ordering::Relaxed),
+                    )
+                    .id()
+                    .to_string(),
                     monitor: trk.monitor.load(Ordering::Relaxed),
                     monitor_only: trk.monitor_only.load(Ordering::Relaxed),
                     split_sequence: trk.split.load(Ordering::Relaxed),

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 pub mod cache;
 pub mod host;
 pub mod import;
+pub mod instrument_routing;
 pub mod loudness;
 pub mod metronome;
 pub mod output;
@@ -510,6 +511,7 @@ pub async fn audio_set_track_controls(
     muted: Option<bool>,
     soloed: Option<bool>,
     bus: Option<String>,
+    category: Option<String>,
     monitor: Option<bool>,
     monitor_only: Option<bool>,
     split_sequence: Option<bool>,
@@ -520,6 +522,9 @@ pub async fn audio_set_track_controls(
         .playback
         .set_track_controls(&track_id, gain, pan, muted, soloed, bus.as_deref())
         .await;
+    if let Some(cat) = category.as_deref() {
+        state.playback.set_track_category(&track_id, cat).await;
+    }
     if let Some(m) = monitor {
         state.playback.set_track_monitor(&track_id, m).await;
     }
@@ -649,7 +654,7 @@ pub async fn audio_set_pad_pack(
     state.playback.set_pad_pack(&local_data, pack_id).await
 }
 
-/// Estado del ruteo de salidas de un dispositivo, para la pantalla de Ajustes de audio.
+/// Estado del ruteo de salidas de un dispositivo para la pantalla de Ajustes de audio.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingInfo {
@@ -657,12 +662,14 @@ pub struct RoutingInfo {
     pub host: String,
     /// `false` si el dispositivo guardado no está conectado.
     pub device_found: bool,
-    /// Canales de salida independientes que expone el dispositivo (los que declara Windows en su formato de mezcla).
+    /// Canales de salida independientes que expone el dispositivo.
     pub channels: u16,
-    /// Ruteo vigente (el guardado si encaja con el dispositivo; si no, la propuesta).
-    pub config: routing::RoutingConfig,
+    /// Ruteo vigente por bloques e instrumentos.
+    pub config: instrument_routing::InstrumentRoutingConfig,
     /// Propuesta automática para esta cantidad de canales.
-    pub proposed: routing::RoutingConfig,
+    pub proposed: instrument_routing::InstrumentRoutingConfig,
+    /// Perfiles reutilizables guardados.
+    pub profiles: Vec<instrument_routing::RoutingProfile>,
     pub saved: bool,
     /// Había un ruteo guardado para otra cantidad de canales: se descartó y se propone uno nuevo.
     pub stale: bool,
@@ -766,8 +773,11 @@ fn build_routing_info(
     let found = channels.is_some();
     let channels = channels.unwrap_or(0);
     let key = routing::device_key(&host, device_name.as_deref().unwrap_or("(predeterminado)"));
-    let resolution = state.routing_store.lock().unwrap().resolve(&key, channels);
-    let mut issues: Vec<String> = routing::validate(&resolution.config, channels).iter().map(|i| i.message()).collect();
+    let (resolution, profiles) = {
+        let store = state.routing_store.lock().unwrap();
+        (store.resolve(&key, channels), store.profiles())
+    };
+    let mut issues = instrument_routing::validate_instrument_routing(&resolution.config, channels);
     if !found {
         issues.insert(
             0,
@@ -784,8 +794,9 @@ fn build_routing_info(
         host,
         device_found: found,
         channels,
-        summary: routing::describe(&resolution.config),
-        proposed: routing::propose(channels),
+        summary: instrument_routing::describe_blocks(&resolution.config),
+        proposed: instrument_routing::propose_instrument_routing(channels),
+        profiles,
         saved: resolution.saved,
         stale: resolution.stale,
         valid: issues.is_empty(),
@@ -820,7 +831,7 @@ pub async fn audio_set_routing(
     state: State<'_, AudioEngineState>,
     host: Option<String>,
     device_name: Option<String>,
-    config: routing::RoutingConfig,
+    config: instrument_routing::InstrumentRoutingConfig,
 ) -> Result<RoutingInfo, String> {
     let target_host = resolve_target_host(&state, host).await;
     let (resolved_host, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
@@ -833,18 +844,21 @@ pub async fn audio_set_routing(
     })?;
     let mut config = config;
     config.custom = true;
-    let issues = routing::validate(&config, channels);
+    let issues = instrument_routing::validate_instrument_routing(&config, channels);
     if !issues.is_empty() {
         // No se guarda ni se aplica: se devuelve para que la pantalla muestre qué corregir.
         let mut info = build_routing_info(&state, Some(&resolved_host), device_name)?;
         info.config = config;
-        info.issues = issues.iter().map(|i| i.message()).collect();
+        info.issues = issues;
         info.valid = false;
         return Ok(info);
     }
     let key = routing::device_key(&resolved_host, device_name.as_deref().unwrap_or("(predeterminado)"));
-    state.playback.apply_routing(&key, &routing::RouteTable::from_config(&config))?;
-    state.routing_store.lock().unwrap().set(&key, config)?;
+    state.playback.apply_instrument_routing(
+        &key,
+        &instrument_routing::CategoryRouteTable::from_config(&config),
+    )?;
+    state.routing_store.lock().unwrap().set_device(&key, config)?;
     build_routing_info(&state, Some(&resolved_host), device_name)
 }
 
@@ -859,10 +873,41 @@ pub async fn audio_reset_routing(
     let (_, channels) = probe_output_device(&state, Some(&target_host), device_name.as_deref())?;
     let key = routing_key_for(&state, Some(&target_host), &device_name)?;
     if let Some(ch) = channels {
-        state.playback.apply_routing(&key, &routing::RouteTable::from_config(&routing::propose(ch)))?;
+        let proposed = instrument_routing::propose_instrument_routing(ch);
+        state.playback.apply_instrument_routing(
+            &key,
+            &instrument_routing::CategoryRouteTable::from_config(&proposed),
+        )?;
     }
-    state.routing_store.lock().unwrap().remove(&key)?;
+    state.routing_store.lock().unwrap().remove_device(&key)?;
     build_routing_info(&state, Some(&target_host), device_name)
+}
+
+/// Crea o actualiza un perfil reutilizable de ruteo.
+#[tauri::command]
+pub async fn audio_save_routing_profile(
+    state: State<'_, AudioEngineState>,
+    profile: instrument_routing::RoutingProfile,
+) -> Result<Vec<instrument_routing::RoutingProfile>, String> {
+    let mut profile = profile;
+    profile.name = profile.name.trim().to_string();
+    if profile.name.is_empty() {
+        return Err("Escribe un nombre para el perfil de ruteo.".to_string());
+    }
+    let issues = instrument_routing::validate_instrument_routing(&profile.to_config(), profile.channels);
+    if !issues.is_empty() {
+        return Err(issues.join(" "));
+    }
+    state.routing_store.lock().unwrap().save_profile(profile)
+}
+
+/// Elimina un perfil reutilizable guardado.
+#[tauri::command]
+pub async fn audio_delete_routing_profile(
+    state: State<'_, AudioEngineState>,
+    profile_id: String,
+) -> Result<Vec<instrument_routing::RoutingProfile>, String> {
+    state.routing_store.lock().unwrap().delete_profile(&profile_id)
 }
 
 #[tauri::command]

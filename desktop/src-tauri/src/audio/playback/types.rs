@@ -42,6 +42,8 @@ pub struct InitialTrackControl {
     pub muted: Option<bool>,
     pub soloed: Option<bool>,
     pub bus: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
     pub monitor: Option<bool>,
     #[serde(default)]
     pub monitor_only: Option<bool>,
@@ -87,6 +89,8 @@ pub struct ActiveTrack {
     /// Mute del canal izquierdo de una secuencia dividida (botón M del fader Click).
     pub cue_muted: Arc<AtomicBool>,
     pub bus: Arc<AtomicU8>,   // 0: Main, 1: CueClick, 2: Both, 3: Guide
+    /// Categoría de instrumento del catálogo (`RouteCategory as u8`) para ruteo modular por salidas.
+    pub category: Arc<AtomicU8>,
     pub consumer: Arc<std::sync::Mutex<rtrb::Consumer<f32>>>,
     pub stop_signal: Arc<AtomicBool>,
     pub seek_request: Arc<AtomicI64>,
@@ -125,6 +129,7 @@ pub struct StreamTrackHandle {
     pub cue_gain: Arc<AtomicU32>,
     pub cue_muted: Arc<AtomicBool>,
     pub bus: Arc<AtomicU8>,
+    pub category: Arc<AtomicU8>,
     pub meter: Arc<PeakMeter>,
     pub eof: Arc<AtomicBool>,
     pub flush_done: Arc<AtomicU64>,
@@ -303,6 +308,8 @@ pub struct TrackControlSnapshot {
     pub muted: bool,
     pub soloed: bool,
     pub bus: String,
+    #[serde(default)]
+    pub category: String,
     #[serde(default)]
     pub monitor: bool,
     #[serde(default)]

@@ -9,6 +9,9 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::audio::cache::{get_project_cache_dir, read_track_metadata};
+use crate::audio::instrument_routing::{
+    self, CategoryRouteTable, CategoryRoutingSlot, RouteCategory,
+};
 use crate::audio::metronome::{MetronomeConfig, MetronomeEngine};
 use crate::audio::output::{resolve_output_config, stream_needs_reopen, AudioEngineState, AudioStreamStats};
 use crate::audio::pad::{PadConfig, PadControl};
@@ -86,8 +89,11 @@ pub struct PlaybackEngine {
     pub bpm: Arc<AtomicU32>,                           // f32 bits
     pub beats_per_bar: Arc<AtomicU32>,
     pub is_vamping: Arc<AtomicBool>,
-    /// Matriz de ruteo de salidas del dispositivo abierto (la lee el callback; la escribe `ensure_stream`).
+    /// Matriz de ruteo heredada (pruebas unitarias sin hardware).
     pub routing: Arc<RoutingSlot>,
+    /// Ruteo modular por categoría de instrumento (activo en producción y en pruebas v2).
+    pub category_routing: Arc<CategoryRoutingSlot>,
+    pub category_routing_active: Arc<AtomicBool>,
     /// Dispositivo cuyo ruteo está cargado en `routing` (`None` = aún no se abrió ninguno).
     pub active_routing_key: Arc<std::sync::Mutex<Option<String>>>,
     pub master_gain: Arc<AtomicU32>,                   // f32 bits
@@ -137,6 +143,8 @@ impl PlaybackEngine {
             beats_per_bar: Arc::new(AtomicU32::new(4)),
             is_vamping: Arc::new(AtomicBool::new(false)),
             routing: Arc::new(RoutingSlot::new()),
+            category_routing: Arc::new(CategoryRoutingSlot::new()),
+            category_routing_active: Arc::new(AtomicBool::new(false)),
             active_routing_key: Arc::new(std::sync::Mutex::new(None)),
             master_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             cue_master_gain: Arc::new(AtomicU32::new(0.708f32.to_bits())),
@@ -631,6 +639,16 @@ impl PlaybackEngine {
                 cue_gain: Arc::new(AtomicU32::new(initial_ctl.and_then(|c| c.cue_gain).map_or(1.0f32, sane_gain).to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.cue_muted).unwrap_or(false))),
                 bus: bus_track,
+                category: Arc::new(AtomicU8::new(
+                    initial_ctl
+                        .and_then(|c| c.category.as_deref())
+                        .map(RouteCategory::from_id)
+                        .unwrap_or_else(|| match TrackBus::from_u8(initial_bus) {
+                            TrackBus::CueClick => RouteCategory::Click,
+                            TrackBus::Guide => RouteCategory::Guia,
+                            _ => RouteCategory::Otros,
+                        }) as u8,
+                )),
                 consumer: Arc::new(std::sync::Mutex::new(consumer)),
                 stop_signal,
                 seek_request: seek_req,
@@ -678,6 +696,7 @@ impl PlaybackEngine {
                 cue_gain: Arc::clone(&t.cue_gain),
                 cue_muted: Arc::clone(&t.cue_muted),
                 bus: Arc::clone(&t.bus),
+                category: Arc::clone(&t.category),
                 meter: Arc::clone(&t.meter),
                 eof: Arc::clone(&t.eof),
                 flush_done: Arc::clone(&t.flush_done),
@@ -915,6 +934,28 @@ impl PlaybackEngine {
         Ok(())
     }
 
+    /// Cambia el ruteo por instrumento del dispositivo abierto (bloqueado mientras reproduce).
+    pub fn apply_instrument_routing(&self, device_key: &str, table: &CategoryRouteTable) -> Result<(), String> {
+        let is_active = self.active_routing_key.lock().unwrap().as_deref() == Some(device_key);
+        if !is_active {
+            return Ok(());
+        }
+        if self.is_playing.load(Ordering::SeqCst) {
+            return Err("Detén la reproducción antes de cambiar el ruteo de salidas.".to_string());
+        }
+        self.category_routing.store(table);
+        self.category_routing_active.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Actualiza la categoría de instrumento de una pista (para el ruteo modular por salidas).
+    pub async fn set_track_category(&self, track_id: &str, category: &str) {
+        let tracks = self.tracks.lock().await;
+        if let Some(trk) = tracks.iter().find(|t| t.track_id == track_id) {
+            trk.category.store(RouteCategory::from_id(category) as u8, Ordering::Relaxed);
+        }
+    }
+
     /// Marca o desmarca una pista para el envío a auriculares («Aur.»).
     pub async fn set_track_monitor(&self, track_id: &str, monitor: bool) {
         let tracks = self.tracks.lock().await;
@@ -1120,14 +1161,16 @@ impl PlaybackEngine {
         // valida antes de abrir nada: un ruteo inseguro impide reproducir en lugar de aplicarse a medias.
         let routing_key = routing::device_key(&host_name, &device_name);
         let resolution = engine_state.routing_store.lock().unwrap().resolve(&routing_key, channels as u16);
-        let issues = routing::validate(&resolution.config, channels as u16);
+        let issues = instrument_routing::validate_instrument_routing(&resolution.config, channels as u16);
         if !issues.is_empty() {
             return Err(format!(
                 "Ruteo de salidas no válido para «{device_name}» ({channels} salidas): {}",
-                issues.iter().map(|i| i.message()).collect::<Vec<_>>().join(" ")
+                issues.join(" ")
             ));
         }
-        self.routing.store(&RouteTable::from_config(&resolution.config));
+        self.category_routing
+            .store(&CategoryRouteTable::from_config(&resolution.config));
+        self.category_routing_active.store(true, Ordering::Release);
         *self.active_routing_key.lock().unwrap() = Some(routing_key);
 
         let dev_disconnected_arc = Arc::clone(&self.device_disconnected);
@@ -1146,7 +1189,7 @@ impl PlaybackEngine {
         );
 
         // Búferes de mezcla preasignados aquí, fuera del hilo de audio (el callback no asigna memoria).
-        let mixer = BlockMixer::new(self.callback_shared());
+        let mixer = BlockMixer::with_channels(self.callback_shared(), channels);
         let stream = crate::audio::host::build_mixer_output_stream(
             &device,
             sample_format,
@@ -1201,6 +1244,8 @@ impl PlaybackEngine {
             pad_pack: Arc::clone(&self.pad_pack),
             is_vamping: Arc::clone(&self.is_vamping),
             routing: Arc::clone(&self.routing),
+            category_routing: Arc::clone(&self.category_routing),
+            category_routing_active: Arc::clone(&self.category_routing_active),
             bus_meters: Arc::clone(&self.bus_meters),
         }
     }
@@ -1211,7 +1256,7 @@ impl PlaybackEngine {
     pub fn simulate_callback_block(&self, data: &mut [f32], channels: usize) {
         let sample_rate = self.sample_rate.load(Ordering::Relaxed).max(1);
         let mut slot = self.simulated_mixer.lock().unwrap();
-        let mixer = slot.get_or_insert_with(|| BlockMixer::new(self.callback_shared()));
+        let mixer = slot.get_or_insert_with(|| BlockMixer::with_channels(self.callback_shared(), channels));
         mixer.process(data, channels, sample_rate);
     }
 }

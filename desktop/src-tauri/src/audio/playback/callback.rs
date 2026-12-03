@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::audio::instrument_routing::{CategoryRouteTable, CategoryRoutingSlot, RouteCategory};
 use crate::audio::metronome::MetronomeEngine;
 use crate::audio::output::AudioStreamStats;
 use crate::audio::pad::{PadControl, PadSynth};
 use crate::audio::pad_packs::PadPackBridge;
-use crate::audio::routing::{music_mono, soft_limit, RoutingSlot, LIMITER_KNEE};
+use crate::audio::routing::{music_mono, soft_limit, RoutingSlot, LIMITER_KNEE, MAX_OUTPUTS};
 
 use super::block::{
     apply_pan, buffering_ready, consume_track_block, end_of_song_gain, pan_law, smooth_toward, smoothing_alpha, PanLaw,
@@ -75,6 +76,8 @@ pub struct CallbackShared {
     pub pad_pack: Arc<PadPackBridge>,
     pub is_vamping: Arc<AtomicBool>,
     pub routing: Arc<RoutingSlot>,
+    pub category_routing: Arc<CategoryRoutingSlot>,
+    pub category_routing_active: Arc<AtomicBool>,
     pub bus_meters: Arc<BusMeters>,
 }
 
@@ -91,7 +94,11 @@ pub struct BlockMixer {
     guide_r: Vec<f32>,
     mon_l: Vec<f32>,
     mon_r: Vec<f32>,
+    pad_l: Vec<f32>,
+    pad_r: Vec<f32>,
     click_buf: Vec<f32>,
+    /// Acumulador intercalado por salida física para el ruteo modular por instrumento (preasignado).
+    cat_out: Vec<f32>,
     pad_synth: PadSynth,
     /// Fotograma de la canción donde debería empezar el siguiente bloque si el reloj fuera continuo. Si no
     /// coincide (seek, salto de sección, vuelta de vamp) el metrónomo se recoloca.
@@ -129,7 +136,13 @@ fn store_max(slot: &AtomicU64, value: u64) {
 impl BlockMixer {
     /// Reserva los búferes (fuera del hilo de audio: se llama al abrir la salida).
     pub fn new(shared: CallbackShared) -> Self {
+        Self::with_channels(shared, 4)
+    }
+
+    /// Reserva los búferes ajustando el acumulador de salidas al número real de canales de la interfaz.
+    pub fn with_channels(shared: CallbackShared, channels: usize) -> Self {
         let buf = || vec![0.0f32; MAX_CALLBACK_FRAMES];
+        let out_ch = channels.clamp(2, MAX_OUTPUTS);
         Self {
             shared,
             main_l: buf(),
@@ -142,7 +155,10 @@ impl BlockMixer {
             guide_r: buf(),
             mon_l: buf(),
             mon_r: buf(),
+            pad_l: buf(),
+            pad_r: buf(),
             click_buf: buf(),
+            cat_out: vec![0.0f32; MAX_CALLBACK_FRAMES * out_ch],
             pad_synth: PadSynth::new(),
             expected_start_frame: u64::MAX,
             track_smooth: vec![TrackSmooth { key: 0, gain: 1.0, pan: 0.0, cue: 1.0 }; MAX_SMOOTH_TRACKS],
@@ -167,7 +183,10 @@ impl BlockMixer {
             guide_r,
             mon_l,
             mon_r,
+            pad_l,
+            pad_r,
             click_buf,
+            cat_out,
             pad_synth,
             expected_start_frame,
             track_smooth,
@@ -233,6 +252,12 @@ impl BlockMixer {
             *smooth_monitor = smooth_toward(monitor0, monitor_t, alpha);
             let d_master = (*smooth_master - master0) * inv_frames;
             let d_monitor = (*smooth_monitor - monitor0) * inv_frames;
+            let use_cat = s.category_routing_active.load(Ordering::Acquire);
+            let cat_route = if use_cat {
+                s.category_routing.load()
+            } else {
+                CategoryRouteTable::silent(0)
+            };
             let route = s.routing.load();
             let (mut mk_l, mut mk_r, mut ok_l, mut ok_r, mut mon_pk) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let mut limited: u64 = 0;
@@ -243,9 +268,15 @@ impl BlockMixer {
                 let m_l = main_l[f] * master_g;
                 let m_r = main_r[f] * master_g;
                 let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
-                let src = [m_l, m_r, music_mono(m_l, m_r), 0.0, 0.0, monitor_src];
                 let frame = &mut data[f * channels..(f + 1) * channels];
-                route.mix_frame(&src, frame);
+                if use_cat {
+                    frame.fill(0.0);
+                    cat_route.dest(RouteCategory::Pad).accumulate_stereo(m_l, m_r, frame);
+                    cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
+                } else {
+                    let src = [m_l, m_r, music_mono(m_l, m_r), 0.0, 0.0, monitor_src];
+                    route.mix_frame(&src, frame);
+                }
                 mk_l = mk_l.max(m_l.abs());
                 mk_r = mk_r.max(m_r.abs());
                 mon_pk = mon_pk.max(monitor_src.abs());
@@ -300,7 +331,7 @@ impl BlockMixer {
         for b in [&mut *main_l, &mut *main_r, &mut *cue_l, &mut *cue_r, &mut *both_l, &mut *both_r] {
             b[..frames].fill(0.0);
         }
-        for b in [&mut *guide_l, &mut *guide_r, &mut *mon_l, &mut *mon_r, &mut *click_buf] {
+        for b in [&mut *guide_l, &mut *guide_r, &mut *mon_l, &mut *mon_r, &mut *pad_l, &mut *pad_r, &mut *click_buf] {
             b[..frames].fill(0.0);
         }
 
@@ -336,10 +367,46 @@ impl BlockMixer {
         let alpha = smoothing_alpha(frames, sample_rate);
         let inv_frames = 1.0 / frames.max(1) as f32;
 
+        // Volúmenes maestros suavizados por bloque (calculados antes del bucle de pistas para ruteo directo).
+        let master_t = finite_or(
+            f32::from_bits(s.master_gain.load(Ordering::Relaxed)),
+            if smooth_master.is_finite() { *smooth_master } else { 1.0 },
+        );
+        let cue_t = finite_or(
+            f32::from_bits(s.cue_master_gain.load(Ordering::Relaxed)),
+            if smooth_cue.is_finite() { *smooth_cue } else { 1.0 },
+        );
+        let monitor_t = finite_or(
+            f32::from_bits(s.monitor_gain.load(Ordering::Relaxed)),
+            if smooth_monitor.is_finite() { *smooth_monitor } else { 1.0 },
+        );
+        let (master0, cue0, monitor0) = (
+            if smooth_master.is_finite() { *smooth_master } else { master_t },
+            if smooth_cue.is_finite() { *smooth_cue } else { cue_t },
+            if smooth_monitor.is_finite() { *smooth_monitor } else { monitor_t },
+        );
+        *smooth_master = smooth_toward(master0, master_t, alpha);
+        *smooth_cue = smooth_toward(cue0, cue_t, alpha);
+        *smooth_monitor = smooth_toward(monitor0, monitor_t, alpha);
+        let (d_master, d_cue, d_monitor) = (
+            (*smooth_master - master0) * inv_frames,
+            (*smooth_cue - cue0) * inv_frames,
+            (*smooth_monitor - monitor0) * inv_frames,
+        );
+
+        let use_cat = s.category_routing_active.load(Ordering::Acquire) && frames * channels <= cat_out.len();
+        let cat_route = if use_cat {
+            cat_out[..frames * channels].fill(0.0);
+            s.category_routing.load()
+        } else {
+            CategoryRouteTable::silent(0)
+        };
+
         for (index, trk) in tracks_guard.iter().enumerate() {
             let is_muted = trk.muted.load(Ordering::Relaxed);
             let is_solo = trk.soloed.load(Ordering::Relaxed);
             let track_bus = TrackBus::from_u8(trk.bus.load(Ordering::Relaxed));
+            let track_dest = cat_route.dest(RouteCategory::from_u8(trk.category.load(Ordering::Relaxed)));
             let monitor_on = trk.monitor.load(Ordering::Relaxed);
             let monitor_only = trk.monitor_only.load(Ordering::Relaxed);
             let split_on = trk.split.load(Ordering::Relaxed);
@@ -420,6 +487,14 @@ impl BlockMixer {
                             if !monitor_only {
                                 main_l[f] += ml;
                                 main_r[f] += mr;
+                                if use_cat {
+                                    let mg = master0 + d_master * t;
+                                    track_dest.accumulate_stereo(
+                                        ml * mg,
+                                        mr * mg,
+                                        &mut cat_out[f * channels..(f + 1) * channels],
+                                    );
+                                }
                             }
                             if monitor_on || monitor_only {
                                 mon_l[f] += ml;
@@ -436,6 +511,14 @@ impl BlockMixer {
                             if !monitor_only {
                                 main_l[f] += tl;
                                 main_r[f] += tr;
+                                if use_cat {
+                                    let mg = master0 + d_master * t;
+                                    track_dest.accumulate_stereo(
+                                        tl * mg,
+                                        tr * mg,
+                                        &mut cat_out[f * channels..(f + 1) * channels],
+                                    );
+                                }
                             }
                         }
                         TrackBus::CueClick => {
@@ -446,6 +529,14 @@ impl BlockMixer {
                             if !monitor_only {
                                 both_l[f] += tl;
                                 both_r[f] += tr;
+                                if use_cat {
+                                    let mg = master0 + d_master * t;
+                                    track_dest.accumulate_stereo(
+                                        tl * mg,
+                                        tr * mg,
+                                        &mut cat_out[f * channels..(f + 1) * channels],
+                                    );
+                                }
                             }
                         }
                         TrackBus::Guide => {
@@ -476,28 +567,29 @@ impl BlockMixer {
         }
 
         let pad_only_active = pad_mode && tracks_guard.is_empty();
+        let mut pad_rendered = false;
         if pad_mode {
-            pad_synth.render_block(
+            pad_rendered = pad_synth.render_block(
                 &s.pad,
                 Some(&s.pad_pack),
                 s.pitch_semitones.load(Ordering::Relaxed),
                 frames,
                 sample_rate,
-                &mut main_l[..frames],
-                &mut main_r[..frames],
+                &mut pad_l[..frames],
+                &mut pad_r[..frames],
                 &mut mon_l[..frames],
                 &mut mon_r[..frames],
                 true,
             );
         } else if pad_synth.has_active_tail() {
-            pad_synth.render_block(
+            pad_rendered = pad_synth.render_block(
                 &s.pad,
                 Some(&s.pad_pack),
                 s.pitch_semitones.load(Ordering::Relaxed),
                 frames,
                 sample_rate,
-                &mut main_l[..frames],
-                &mut main_r[..frames],
+                &mut pad_l[..frames],
+                &mut pad_r[..frames],
                 &mut mon_l[..frames],
                 &mut mon_r[..frames],
                 false,
@@ -507,6 +599,12 @@ impl BlockMixer {
             }
         } else {
             pad_synth.silence_reset(Some(&s.pad_pack));
+        }
+        if pad_rendered {
+            for f in 0..frames {
+                main_l[f] += pad_l[f];
+                main_r[f] += pad_r[f];
+            }
         }
 
         // Metrónomo sintético.
@@ -537,25 +635,7 @@ impl BlockMixer {
         }
         *expected_start_frame = if metronome_pending_reposition { u64::MAX } else { end_song_f };
 
-        // Los volúmenes maestros también se acercan a su objetivo con una rampa por bloque.
-        // Un valor corrupto en el atómico (no finito) se descarta: se mantiene el valor suavizado actual (o 1).
-        let master_t = finite_or(f32::from_bits(s.master_gain.load(Ordering::Relaxed)), if smooth_master.is_finite() { *smooth_master } else { 1.0 });
-        let cue_t = finite_or(f32::from_bits(s.cue_master_gain.load(Ordering::Relaxed)), if smooth_cue.is_finite() { *smooth_cue } else { 1.0 });
-        let monitor_t = finite_or(f32::from_bits(s.monitor_gain.load(Ordering::Relaxed)), if smooth_monitor.is_finite() { *smooth_monitor } else { 1.0 });
-        let (master0, cue0, monitor0) = (
-            if smooth_master.is_finite() { *smooth_master } else { master_t },
-            if smooth_cue.is_finite() { *smooth_cue } else { cue_t },
-            if smooth_monitor.is_finite() { *smooth_monitor } else { monitor_t },
-        );
-        *smooth_master = smooth_toward(master0, master_t, alpha);
-        *smooth_cue = smooth_toward(cue0, cue_t, alpha);
-        *smooth_monitor = smooth_toward(monitor0, monitor_t, alpha);
-        let (d_master, d_cue, d_monitor) = (
-            (*smooth_master - master0) * inv_frames,
-            (*smooth_cue - cue0) * inv_frames,
-            (*smooth_monitor - monitor0) * inv_frames,
-        );
-        // Matriz de ruteo del dispositivo: se copia a la pila una vez por bloque (sin bloqueos ni asignaciones).
+        // Matriz de ruteo heredada (si no está activo el ruteo modular por categoría).
         let route = s.routing.load();
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
@@ -565,7 +645,7 @@ impl BlockMixer {
         // Muestras que tocaron el limitador en este bloque (se publican una vez al final).
         let mut limited: u64 = 0;
 
-        // Fuentes lógicas -> canales de salida según la matriz, con el micro-fundido y el limitador.
+        // Fuentes lógicas -> canales de salida según el ruteo activo, con el micro-fundido y el limitador.
         for f in 0..frames {
             let end_g = if near_end {
                 end_of_song_gain(start_song_f + f as u64, total_song, end_fade_frames)
@@ -593,10 +673,22 @@ impl BlockMixer {
             let click_src = ((cue_l[f] + cue_r[f] + both_l[f] + both_r[f]) * 0.5 + click_buf[f]) * cue_g * click_env;
             let guide_src = (guide_l[f] + guide_r[f]) * 0.5 * cue_g * click_env;
             let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
-            let src = [m_l, m_r, music_mono(m_l, m_r), click_src, guide_src, monitor_src];
 
             let frame = &mut data[f * channels..(f + 1) * channels];
-            route.mix_frame(&src, frame);
+            if use_cat {
+                frame.copy_from_slice(&cat_out[f * channels..(f + 1) * channels]);
+                if pad_rendered {
+                    cat_route
+                        .dest(RouteCategory::Pad)
+                        .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
+                }
+                cat_route.dest(RouteCategory::Click).accumulate_mono(click_src, frame);
+                cat_route.dest(RouteCategory::Guia).accumulate_mono(guide_src, frame);
+                cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
+            } else {
+                let src = [m_l, m_r, music_mono(m_l, m_r), click_src, guide_src, monitor_src];
+                route.mix_frame(&src, frame);
+            }
 
             mk_l = mk_l.max((m_l * out_env).abs());
             mk_r = mk_r.max((m_r * out_env).abs());
