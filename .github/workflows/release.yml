@@ -1,0 +1,98 @@
+name: Publicar OmniTracks (Windows NSIS + Updater)
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Notas breves de la versión (opcional)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Compilar y firmar instalador Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configurar Rust estable (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Caché de compilación Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Verificar LLVM / libclang (requerido para ASIO)
+        run: |
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path (Join-Path $llvmBin 'libclang.dll'))) {
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path (Join-Path $llvmBin 'libclang.dll'))) {
+            throw "No se encontró libclang.dll en $llvmBin"
+          }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Instalar dependencias de frontend y Tauri CLI
+        run: |
+          npm.cmd install --legacy-peer-deps --no-package-lock
+          npm.cmd ci --prefix desktop
+
+      - name: Verificar lint, contrato IPC, reglas y pruebas TypeScript
+        run: |
+          npm.cmd run lint
+          npm.cmd test
+
+      - name: Validar versión y etiqueta de lanzamiento
+        id: meta
+        run: |
+          $cfg = Get-Content -Raw -LiteralPath 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $version = $cfg.version
+          $tag = "desktop-v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw "La etiqueta '$($env:GITHUB_REF_NAME)' no coincide con la versión '$version' en desktop/src-tauri/tauri.conf.json (esperado: '$tag')."
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Compilar y firmar instalador NSIS + latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw 'Falta configurar el secret TAURI_SIGNING_PRIVATE_KEY en GitHub (Settings -> Secrets and variables -> Actions).'
+          }
+          $notes = '${{ inputs.notes }}'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\desktop\build-release.ps1 -Notes $notes
+
+      - name: Publicar Release en GitHub (instalador + latest.json)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: OmniTracks v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release/desktop-release/${{ steps.meta.outputs.tag }}/OmniTracks-${{ steps.meta.outputs.version }}-x64-setup.exe
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release/desktop-release/${{ steps.meta.outputs.tag }}/latest.json

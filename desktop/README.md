@@ -68,33 +68,34 @@ npm.cmd --prefix desktop run build:portable
 .\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\omnitracks-desktop.exe 2>&1 | Tee-Object -FilePath .\desktop-lan.log
 ~~~
 
-## Publicar la primera versión con actualizaciones
+## Publicar versiones con instalador y actualizaciones automáticas
 
-El instalador de prueba generado con `npm.cmd --prefix desktop run build` funciona por sí solo. Para que la instalación que entregues pueda actualizarse en el futuro, genera el **primer instalador distribuido** con la clave pública del canal. La versión portátil anterior y los instaladores de prueba se reemplazan manualmente una vez.
+El canal de actualizaciones usa GitHub Releases (`jnaguinix/multitrack-google`) con firma criptográfica de Tauri (`desktop/updater-pubkey.txt`) e instalador ligero NSIS (`downloadBootstrapper`, ~15 MB; reutiliza WebView2 Evergreen en Windows 10/11).
 
-Genera una clave de firma una sola vez, fuera del repositorio, y protégela con contraseña. Guarda la clave privada y su contraseña en una ubicación de respaldo bajo tu control. Usa la misma pareja para cada versión.
+### Flujo automático con GitHub Actions (recomendado)
+1. **Una sola vez**, configura el secreto `TAURI_SIGNING_PRIVATE_KEY` en GitHub (**Settings → Secrets and variables → Actions → New repository secret**) pegando el contenido de tu clave privada (`%LOCALAPPDATA%\OmniTracks-signing.key`).
+2. Para publicar una nueva versión (p. ej. `0.4.1`):
+   - Sube la versión en `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` y `desktop/package.json`.
+   - Haz commit en `main`, crea el tag y súbelo:
+     ~~~powershell
+     git tag desktop-v0.4.1
+     git push origin main --tags
+     ~~~
+   - El workflow `.github/workflows/release.yml` compila el instalador Windows x64 con ASIO, lo firma, genera `latest.json` y publica el Release como **Latest** automáticamente.
 
+### Compilación firmada local (alternativa manual)
+Si prefieres compilar y firmar el instalador desde tu propio PC:
 ~~~powershell
-$signingKey = Join-Path $env:LOCALAPPDATA 'OmniTracks-signing.key'
-npm.cmd --prefix desktop exec -- tauri signer generate -w $signingKey
-~~~
-
-Desde PowerShell, define la ruta y proporciona la contraseña sin escribirla en el historial. El script incrusta la clave pública y genera un solo `*-setup.exe` más el manifiesto que consume la app.
-
-~~~powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = $signingKey
-$signingPassword = Read-Host 'Contraseña de firma' -AsSecureString
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [System.Net.NetworkCredential]::new('', $signingPassword).Password
+$env:TAURI_SIGNING_PRIVATE_KEY = Join-Path $env:LOCALAPPDATA 'OmniTracks-signing.key'
 try {
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\desktop\build-release.ps1 -PublicKeyFile "$signingKey.pub"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\desktop\build-release.ps1
 } finally {
-    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
 }
 ~~~
+El script usa automáticamente `desktop/updater-pubkey.txt` y deja el instalador `OmniTracks-<versión>-x64-setup.exe` y `latest.json` listos para subir a GitHub Releases bajo el tag `desktop-v<versión>` (marcado como **Latest**).
 
-Después de validar en el portátil real, publica en GitHub Releases con el tag `desktop-v<versión>` apuntando al commit exacto del build. Sube el instalador y `latest.json` desde la carpeta que indica el script. La release de escritorio debe quedar marcada como **Latest** para que el enlace del manifiesto la resuelva. El manifiesto incluye la firma, así que el usuario solo descarga el instalador en la primera instalación. Mantén las versiones de escritorio en orden ascendente y sincroniza `tauri.conf.json`, `Cargo.toml` y `package.json` con sus lockfiles. [Actualizador de Tauri](https://v2.tauri.app/plugin/updater/)
-
-En una app instalada con ese canal, abre **Conexión remota → Buscar actualizaciones** cuando el transporte y el servidor LAN estén detenidos. La app consulta GitHub, descarga y comprueba la firma antes de que el operador elija **Cerrar e instalar**. Se puede seguir usando OmniTracks sin Internet. Antes de distribuir, prueba una actualización entre dos versiones firmadas en una instalación de ensayo y confirma que conserva el Setlist y el audio local.
+En una app instalada con el instalador NSIS, abre **Audio → Buscar actualizaciones** (también disponible en **Conexión remota**) cuando el audio y el servidor LAN estén detenidos. Al instalar se guardan antes los cambios pendientes y se conservan la biblioteca, la caché PCM, los setlists, los ajustes de audio y los perfiles de ruteo (`%LOCALAPPDATA%\org.omnitracks.desktop`).
 
 ## Conectar los teléfonos
 

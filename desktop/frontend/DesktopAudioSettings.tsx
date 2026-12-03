@@ -4,6 +4,7 @@ import { logAsyncError } from '../../src/utils/asyncErrors';
 import { chooseSelectedDevice, chooseSelectedHost, resolveActiveDevice } from './deviceSelection';
 import { AudioRoutingPanel } from './AudioRoutingPanel';
 import { AudioDiagnostics, type AudioStreamStatsSnapshot } from './AudioDiagnostics';
+import DesktopUpdates from './DesktopUpdates';
 import { Sliders, Volume2, RefreshCw } from 'lucide-react';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../../src/components/ui/Dialog';
 import { loadAllProjectsFromDb } from '../../src/storage/projectDb';
@@ -91,6 +92,8 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
   const [savingNotice, setSavingNotice] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [updatesEnabled, setUpdatesEnabled] = useState(false);
+  const [remoteRunning, setRemoteRunning] = useState(false);
 
   const [stats, setStats] = useState<AudioStreamStatsSnapshot>({
     underruns: 0,
@@ -170,6 +173,16 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
         setSongProjects(projs);
       } catch (err) {
         logAsyncError('leer la biblioteca en Ajustes de audio')(err);
+      }
+
+      try {
+        const remote = await invoke<{ updatesEnabled?: boolean; connection?: unknown }>('remote_status');
+        setUpdatesEnabled(Boolean(remote?.updatesEnabled));
+        setRemoteRunning(Boolean(remote?.connection));
+      } catch {
+        // catch-ok: si el estado remoto no responde, solo se oculta el botón de actualización
+        setUpdatesEnabled(false);
+        setRemoteRunning(false);
       }
 
       setSelectedDeviceName(chooseSelectedDevice(savedConfig.deviceName, availableDevices).name);
@@ -470,6 +483,15 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
           validProjectIds={songProjects.map((p) => p.id)}
           onResetStats={() => void handleResetStats()}
         />
+
+        {/* 7. Versión instalada y actualizaciones automáticas desde GitHub Releases */}
+        {invoke && (
+          <DesktopUpdates
+            invoke={invoke}
+            enabled={updatesEnabled}
+            canUpdate={() => !playbackState.isPlaying && !remoteRunning}
+          />
+        )}
 
           </DialogBody>
 
