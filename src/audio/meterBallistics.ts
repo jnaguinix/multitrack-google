@@ -17,6 +17,8 @@ export interface NativeMetersSnapshot {
   click?: NativeLevelPair;
   /** Envío a auriculares («Aur.»), con el fader Monitor aplicado. */
   monitor?: NativeLevelPair;
+  /** Pico lineal por cada salida física del dispositivo (`0..channels`). */
+  outputs?: number[];
   clipped: boolean;
 }
 
@@ -43,6 +45,8 @@ export class MeterBallistics {
   private channels = new Map<string, Channel>();
   private trackIdsSeen = new Set<string>();
   private lastClipAt = -Infinity;
+  private outputChannelCount = 0;
+  private lastOutputClipAt: number[] = [];
 
   /** Mezcla una lectura nueva: el valor mostrado es el mayor entre el pico nuevo y el anterior ya caído. */
   public update(raw: NativeMetersSnapshot | null | undefined, now: number): void {
@@ -61,6 +65,14 @@ export class MeterBallistics {
       push(`b:${bus}:l`, pair?.l ?? 0);
       push(`b:${bus}:r`, pair?.r ?? 0);
     }
+    if (Array.isArray(raw.outputs) && raw.outputs.length > 0) {
+      this.outputChannelCount = raw.outputs.length;
+      for (let i = 0; i < raw.outputs.length; i++) {
+        const v = finite(raw.outputs[i]);
+        push(`o:${i}`, v);
+        if (v > 1.0) this.lastOutputClipAt[i] = now;
+      }
+    }
     if (raw.clipped) this.lastClipAt = now;
   }
 
@@ -68,6 +80,8 @@ export class MeterBallistics {
     this.channels.clear();
     this.trackIdsSeen.clear();
     this.lastClipAt = -Infinity;
+    this.outputChannelCount = 0;
+    this.lastOutputClipAt = [];
   }
 
   /** Nivel visible de un canal ya con la caída aplicada hasta `now`. */
@@ -100,6 +114,14 @@ export class MeterBallistics {
     const main = this.pair('main', now);
     const m = Math.max(main.l, main.r);
     const clipping = now - this.lastClipAt <= CLIP_HOLD_MS;
+    const outputs: number[] = [];
+    const outputClips: boolean[] = [];
+    for (let i = 0; i < this.outputChannelCount; i++) {
+      const lv = this.level(`o:${i}`, now);
+      outputs.push(lv);
+      const clipAt = this.lastOutputClipAt[i] ?? -Infinity;
+      outputClips.push(now - clipAt <= CLIP_HOLD_MS || lv >= 1.0);
+    }
     return {
       tracks,
       master: { rms: Math.min(1, m), peak: Math.min(1, m), clipping },
@@ -109,6 +131,8 @@ export class MeterBallistics {
         out: this.pair('out', now),
         click: this.pair('click', now),
         monitor: this.pair('monitor', now),
+        outputs,
+        outputClips,
         clipping,
       },
     };

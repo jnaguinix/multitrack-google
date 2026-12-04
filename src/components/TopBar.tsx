@@ -1,7 +1,7 @@
 import React from 'react';
 import { AudioLines, Plus } from 'lucide-react';
 
-export type WorkspaceView = 'setlist' | 'live' | 'arranger' | 'mixer' | 'library';
+export type WorkspaceView = 'setlist' | 'live' | 'arranger' | 'mixer' | 'outputs' | 'library';
 
 interface TopBarProps {
   activeView: WorkspaceView;
@@ -17,6 +17,7 @@ const NAV_ITEMS: { id: WorkspaceView; label: string }[] = [
   { id: 'live', label: 'En vivo' },
   { id: 'arranger', label: 'Arreglo' },
   { id: 'mixer', label: 'Mezcla' },
+  { id: 'outputs', label: 'Salidas' },
   { id: 'library', label: 'Biblioteca' },
 ];
 

@@ -170,6 +170,10 @@ export interface NativeBusLevels {
   click: { l: number; r: number };
   /** Envío a auriculares («Aur.»); ausente en motores antiguos. */
   monitor?: { l: number; r: number };
+  /** Pico lineal con caída por cada salida física del dispositivo (`0..channels`). */
+  outputs?: number[];
+  /** Retención de recorte (>= 0 dBFS) por cada salida física. */
+  outputClips?: boolean[];
   clipping: boolean;
 }
 
