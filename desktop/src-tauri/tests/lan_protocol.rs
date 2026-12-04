@@ -38,6 +38,9 @@ fn snapshot(revision: u32) -> Snapshot {
             muted: false,
             pan: 0.0,
             soloed: false,
+            monitor: false,
+            monitor_only: false,
+            can_monitor: true,
         }],
         ..Snapshot::default()
     }
@@ -544,5 +547,70 @@ async fn session_cookie_persists_across_mobile_suspend_and_allows_repair_until_k
             .starts_with("HTTP/1.1 403"),
         "tras expulsar, el enlace viejo no debe poder re-emparejar"
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn mixer_supports_monitor_monitor_only_and_master_gains_and_blocks_click_monitor() {
+    let server = start().await;
+    let mut initial = snapshot(1);
+    initial.tracks.push(Track {
+        id: "click".into(),
+        name: "Click".into(),
+        color: "#0891B2".into(),
+        gain: 1.0,
+        muted: false,
+        pan: 0.0,
+        soloed: false,
+        monitor: false,
+        monitor_only: false,
+        can_monitor: false,
+    });
+    server.hub.exchange(initial.clone(), vec![]);
+    let (addr, cookie) = session(&server, Role::Mixer).await;
+    let origin = format!("http://{addr}");
+    let mut mixer = websocket(addr, Role::Mixer, &cookie, &origin).await.unwrap();
+    let full = state(&mut mixer).await;
+    assert_eq!(full["state"]["masterGain"], 1.0);
+    assert_eq!(full["state"]["monitorGain"], 1.0);
+    assert_eq!(full["state"]["tracks"][0]["canMonitor"], true);
+    assert_eq!(full["state"]["tracks"][1]["canMonitor"], false);
+
+    // Aur., Int., Main y Monitor válidos en instrumento y maestros.
+    let valid = [
+        json!({ "type": "setTrackMonitor", "revision": 1, "trackIndex": 0, "monitor": true }),
+        json!({ "type": "setTrackMonitorOnly", "revision": 1, "trackIndex": 0, "monitorOnly": true }),
+        json!({ "type": "setMasterGain", "revision": 1, "gain": 0.8 }),
+        json!({ "type": "setMonitorGain", "revision": 1, "gain": 0.65 }),
+    ];
+    for req in &valid {
+        send(&mut mixer, req.clone()).await;
+    }
+    let commands = time::timeout(Duration::from_secs(2), async {
+        let mut out = Vec::new();
+        while out.len() < valid.len() {
+            out.extend(server.hub.exchange(initial.clone(), vec![]));
+            if out.len() < valid.len() {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        out
+    })
+    .await
+    .unwrap();
+    assert_eq!(commands[0].track_id, "bass");
+    assert_eq!(commands[1].track_id, "bass");
+    assert_eq!(commands[2].track_id, "__master__");
+    assert_eq!(commands[3].track_id, "__monitor__");
+
+    // Intentar activar Aur. o Int. en Click (canMonitor=false) se rechaza y no entra en cola.
+    for _ in 0..3 {
+        send(
+            &mut mixer,
+            json!({ "type": "setTrackMonitorOnly", "revision": 1, "trackIndex": 1, "monitorOnly": true }),
+        )
+        .await;
+    }
+    assert!(matches!(message(&mut mixer).await, Message::Close(_)));
     server.stop().await;
 }

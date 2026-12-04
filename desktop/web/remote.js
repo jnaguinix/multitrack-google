@@ -17,6 +17,7 @@
   const pinError = byId('pin-error');
   const appLayout = byId('app-layout');
   const notice = byId('notice');
+  const masterList = byId('masters');
   const trackList = byId('tracks');
   const progress = byId('progress');
   const time = byId('time');
@@ -120,6 +121,7 @@
   let savedPin = readStoredPin();
   let state = {};
   let controls = [];
+  let masters = null;
   let clock = null;
   let socket = null;
   let retryMs = 500;
@@ -405,6 +407,47 @@
     return ['C', 'Centrado'];
   }
 
+  function newMasterCard(key, label, sub, color, commandType) {
+    const card = document.createElement('div');
+    card.className = 'master-card';
+    card.style.setProperty('--track-color', color);
+    const head = document.createElement('div');
+    head.className = 'master-head';
+    const titleWrap = document.createElement('div');
+    const name = document.createElement('span');
+    name.className = 'master-name';
+    name.textContent = label + ' ';
+    const desc = document.createElement('span');
+    desc.className = 'master-sub';
+    desc.textContent = sub;
+    titleWrap.append(name, desc);
+    const gain = newRange(key, 'gain', 0, 0.001, gainText,
+      (value) => send({ type: commandType, gain: value }), gainToPos, posToGain);
+    gain.value.className = 'track-level';
+    const fader = newGainFader(gain);
+    head.append(titleWrap, gain.value);
+    card.append(head, fader.fader);
+    return { card, gain, fader, label };
+  }
+
+  function renderMasters() {
+    if (!canMix) return;
+    if (!masters) {
+      masters = {
+        main: newMasterCard('master', 'Main', 'Sala', '#8dd6cd', 'setMasterGain'),
+        monitor: newMasterCard('monitor', 'Monitor', 'Aur. / Int.', '#a78bfa', 'setMonitorGain'),
+      };
+      masterList.replaceChildren(masters.main.card, masters.monitor.card);
+    }
+    const disabled = !connected || !state.acceptingCommands;
+    const masterGain = Number.isFinite(state.masterGain) ? state.masterGain : 1;
+    const monitorGain = Number.isFinite(state.monitorGain) ? state.monitorGain : 1;
+    masters.main.gain.update(masterGain, 'Volumen maestro Main', disabled);
+    masters.main.fader.sync();
+    masters.monitor.gain.update(monitorGain, 'Volumen general de Monitor', disabled);
+    masters.monitor.fader.sync();
+  }
+
   function newTrack(index) {
     const row = document.createElement('div');
     row.className = 'track';
@@ -431,47 +474,66 @@
     meter.max = 100;
     const buttons = document.createElement('div');
     buttons.className = 'track-buttons';
+    const aur = document.createElement('button');
+    const internal = document.createElement('button');
     const mute = document.createElement('button');
     const solo = document.createElement('button');
-    mute.type = solo.type = 'button';
+    aur.type = internal.type = mute.type = solo.type = 'button';
+    aur.className = 'track-aur';
+    internal.className = 'track-int';
     mute.className = 'track-mute';
     solo.className = 'track-solo';
+    aur.textContent = 'Aur.';
+    internal.textContent = 'Int.';
     mute.textContent = 'M';
     solo.textContent = 'S';
+    aur.addEventListener('click', () => send({ type: 'setTrackMonitor', trackIndex: index, monitor: !state.tracks[index].monitor }));
+    internal.addEventListener('click', () => send({ type: 'setTrackMonitorOnly', trackIndex: index, monitorOnly: !state.tracks[index].monitorOnly }));
     mute.addEventListener('click', () => send({ type: 'setTrackMute', trackIndex: index, muted: !state.tracks[index].muted }));
     solo.addEventListener('click', () => send({ type: 'setTrackSolo', trackIndex: index, soloed: !state.tracks[index].soloed }));
-    buttons.append(mute, solo);
+    buttons.append(aur, internal, mute, solo);
     gain.value.className = 'track-level';
+    const controlsRow = document.createElement('div');
+    controlsRow.className = 'track-controls-row';
+    controlsRow.append(panToggle, buttons);
     const heading = document.createElement('div');
     heading.className = 'track-heading';
-    heading.append(name, gain.value, panToggle, buttons);
+    heading.append(name, gain.value, controlsRow);
     row.append(heading, gainFader.fader, meter, pan.slider);
     trackList.append(row);
-    return { row, name, gain, gainFader, pan, panToggle, meter, mute, solo };
+    return { row, name, gain, gainFader, pan, panToggle, meter, aur, internal, mute, solo };
   }
 
   function renderTracks(rebuild) {
     if (!canMix) return;
+    renderMasters();
     const tracks = state.tracks ?? [];
     if (rebuild || controls.length !== tracks.length) {
       trackList.replaceChildren();
       controls = tracks.map((_, index) => newTrack(index));
     }
     tracks.forEach((track, index) => {
-      const { row, name, gain, gainFader, pan, panToggle, meter, mute, solo } = controls[index];
+      const { row, name, gain, gainFader, pan, panToggle, meter, aur, internal, mute, solo } = controls[index];
       name.textContent = track.name;
       row.style.setProperty('--track-color', /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(track.color) ? track.color : '');
       const disabled = !connected || !state.acceptingCommands;
+      const canMonitor = track.canMonitor !== false;
       gain.update(track.gain, 'Volumen de ' + track.name, disabled);
       gainFader.sync();
       pan.update(track.pan ?? 0, 'Paneo de ' + track.name, disabled);
       panToggle.setAttribute('aria-label', 'Paneo de ' + track.name + ', ' + panText(track.pan ?? 0)[1]);
       meter.setAttribute('aria-label', 'Nivel de señal de ' + track.name);
+      aur.hidden = !canMonitor;
+      internal.hidden = !canMonitor;
+      aur.setAttribute('aria-label', 'Enviar ' + track.name + ' también a auriculares');
+      aur.setAttribute('aria-pressed', String(Boolean(track.monitor)));
+      internal.setAttribute('aria-label', 'Enviar ' + track.name + ' solo a auriculares');
+      internal.setAttribute('aria-pressed', String(Boolean(track.monitorOnly)));
       mute.setAttribute('aria-label', 'Mute de ' + track.name);
       mute.setAttribute('aria-pressed', String(track.muted));
       solo.setAttribute('aria-label', 'Solo de ' + track.name);
       solo.setAttribute('aria-pressed', String(Boolean(track.soloed)));
-      mute.disabled = solo.disabled = panToggle.disabled = disabled;
+      aur.disabled = internal.disabled = mute.disabled = solo.disabled = panToggle.disabled = disabled;
     });
     if (!state.acceptingCommands) notice.textContent = 'Espera a que el portátil cargue una canción.';
   }
@@ -545,7 +607,7 @@
       byId('jump').parentElement.hidden = !jump;
       byId('jump').textContent = jump ? jump.section.name + (canMix && jump.targetBar ? ' · Compás ' + jump.targetBar : '') : '—';
     }
-    if ('tracks' in changes || 'acceptingCommands' in changes || 'revision' in changes) {
+    if ('tracks' in changes || 'masterGain' in changes || 'monitorGain' in changes || 'acceptingCommands' in changes || 'revision' in changes) {
       notice.textContent = '';
       renderTracks('revision' in changes);
     }

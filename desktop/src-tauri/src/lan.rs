@@ -840,6 +840,9 @@ mod tests {
                 muted: false,
                 pan: 0.0,
                 soloed: false,
+                monitor: false,
+                monitor_only: false,
+                can_monitor: true,
             }],
             ..Snapshot::default()
         }
