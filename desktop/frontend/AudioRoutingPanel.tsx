@@ -96,6 +96,7 @@ export const AudioRoutingPanel: React.FC<Props> = ({
       if (res.valid) {
         setDraft(res.config);
         setMessage(okMessage);
+        window.dispatchEvent(new CustomEvent('omnitracks:audio-changed'));
       } else {
         setError(res.issues.join(' '));
       }

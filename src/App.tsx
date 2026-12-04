@@ -30,6 +30,7 @@ import { projectSaves } from './storage/projectSaves';
 import { SetlistTransitionMode, SongProject, TransportState } from './types/project';
 import { TopBar, WorkspaceView } from './components/TopBar';
 import { TransportDeck } from './components/TransportDeck';
+import { OutputsMonitorView } from './components/OutputsMonitorView';
 import { SetlistPageView } from './components/SetlistPageView';
 import { LiveSetView } from './components/LiveSetView';
 import { TimelineArranger } from './components/TimelineArranger';
@@ -658,6 +659,18 @@ export default function App() {
             ) : (
               <MixerEmpty onGoToSetlist={() => handleSelectView('setlist')} />
             ))}
+
+          {/* 4b. OUTPUTS MONITOR VIEW */}
+          {activeView === 'outputs' && (
+            <OutputsMonitorView
+              project={currentProject}
+              transport={transport}
+              onOpenAudioSettings={() => {
+                const btn = audioTriggerHost?.querySelector('button');
+                btn?.click();
+              }}
+            />
+          )}
 
           {/* 5. LIBRARY VIEW */}
           {activeView === 'library' && (

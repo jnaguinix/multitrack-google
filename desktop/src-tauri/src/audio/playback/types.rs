@@ -171,8 +171,50 @@ impl PeakMeter {
     }
 }
 
+/// Máximo de canales físicos de salida medidos en el callback (coincide con `routing::MAX_OUTPUTS`).
+pub const MAX_OUTPUT_METERS: usize = 32;
+
+/// Picos lineales por salida física (`0..channels`), preasignados en arreglo fijo atómico:
+/// cero asignaciones y cero bloqueos dentro del callback de audio.
+pub struct OutputChannelMeters {
+    peaks: [AtomicU32; MAX_OUTPUT_METERS],
+    active_channels: AtomicU32,
+}
+
+impl Default for OutputChannelMeters {
+    fn default() -> Self {
+        Self {
+            peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+            active_channels: AtomicU32::new(0),
+        }
+    }
+}
+
+impl OutputChannelMeters {
+    #[inline]
+    pub fn record(&self, block_peaks: &[f32; MAX_OUTPUT_METERS], channels: usize) {
+        let count = channels.min(MAX_OUTPUT_METERS);
+        self.active_channels.store(count as u32, Ordering::Relaxed);
+        for (slot, &v) in self.peaks[..count].iter().zip(&block_peaks[..count]) {
+            let a = v.abs();
+            if a.is_finite() {
+                slot.fetch_max(a.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn take(&self) -> Vec<f32> {
+        let count = (self.active_channels.load(Ordering::Relaxed) as usize).min(MAX_OUTPUT_METERS);
+        let mut out = Vec::with_capacity(count);
+        for slot in &self.peaks[..count] {
+            out.push(f32::from_bits(slot.swap(0, Ordering::Relaxed)));
+        }
+        out
+    }
+}
+
 /// Medidores de los buses: Main (con master), Cue (pistas a cue + click + guía, con cue master)
-/// y la salida final antes del recorte.
+/// y la salida final antes del recorte (global y por canal físico).
 #[derive(Default)]
 pub struct BusMeters {
     pub main: PeakMeter,
@@ -182,6 +224,8 @@ pub struct BusMeters {
     pub click: PeakMeter,
     /// Envío a auriculares («Aur.»): suma mono de las pistas marcadas, ya con el fader Monitor aplicado.
     pub monitor: PeakMeter,
+    /// Pico real de cada salida física (`0..channels`) antes del limitador suave.
+    pub outputs: OutputChannelMeters,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -216,6 +260,9 @@ pub struct MetersSnapshotDto {
     pub monitor: LevelPair,
     /// La salida superó 1.0 antes del recorte en algún momento desde la lectura anterior.
     pub clipped: bool,
+    /// Pico lineal por cada salida física del dispositivo (`0..channels`) antes del limitador suave.
+    #[serde(default)]
+    pub outputs: Vec<f32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

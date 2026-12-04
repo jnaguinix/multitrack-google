@@ -398,14 +398,17 @@ impl PlaybackEngine {
             tracks.push(TrackLevel { track_id: "__pad__".to_string(), l, r });
         }
         let out: LevelPair = self.bus_meters.out.take().into();
+        let outputs = self.bus_meters.outputs.take();
+        let clipped = out.l > 1.0 || out.r > 1.0 || outputs.iter().any(|&v| v > 1.0);
         MetersSnapshotDto {
             tracks,
             main: self.bus_meters.main.take().into(),
             cue: self.bus_meters.cue.take().into(),
             click: self.bus_meters.click.take().into(),
             monitor: self.bus_meters.monitor.take().into(),
-            clipped: out.l > 1.0 || out.r > 1.0,
+            clipped,
             out,
+            outputs,
         }
     }
 }

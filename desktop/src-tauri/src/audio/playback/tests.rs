@@ -2398,6 +2398,16 @@
         assert!(solo_organo[1] > 1e-3, "Órgano cae a RestoMusica en Salida 2 (R): {solo_organo:?}");
         assert_eq!(solo_organo[2], 0.0);
         assert_eq!(solo_organo[3], 0.0);
+
+        // Los medidores por salida física deben reflejar los 4 canales reales sin asignaciones en el callback.
+        let _ = engine.take_meters();
+        let _ = picos_por_canal(&engine, 4, 20);
+        let m = engine.take_meters();
+        assert_eq!(m.outputs.len(), 4, "debe medir los 4 canales físicos: {:?}", m.outputs);
+        assert_eq!(m.outputs[0], 0.0, "Salida 1 en silencio");
+        assert!(m.outputs[1] > 1e-3, "Salida 2 debe reportar el pico de Órgano R: {:?}", m.outputs);
+        assert_eq!(m.outputs[2], 0.0, "Salida 3 en silencio");
+        assert_eq!(m.outputs[3], 0.0, "Salida 4 en silencio");
     }
 
     #[tokio::test]

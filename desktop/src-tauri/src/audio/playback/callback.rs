@@ -22,7 +22,7 @@ use super::block::{
 use super::clock::{advance_clock, ClockJumps};
 use super::fade::FadeEnvelope;
 use super::bus::TrackBus;
-use super::types::{BusMeters, StreamTrackHandle};
+use super::types::{BusMeters, StreamTrackHandle, MAX_OUTPUT_METERS};
 
 /// Fotogramas máximos por bloque del callback. Los búferes de mezcla se reservan con este tamaño al crear el
 /// mezclador; WASAPI en modo compartido entrega bloques de unos pocos miles como mucho.
@@ -260,6 +260,7 @@ impl BlockMixer {
             };
             let route = s.routing.load();
             let (mut mk_l, mut mk_r, mut ok_l, mut ok_r, mut mon_pk) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            let mut out_pk = [0.0f32; MAX_OUTPUT_METERS];
             let mut limited: u64 = 0;
             for f in 0..frames {
                 let t = (f + 1) as f32;
@@ -282,12 +283,16 @@ impl BlockMixer {
                 mon_pk = mon_pk.max(monitor_src.abs());
                 for (ch, v) in frame.iter_mut().enumerate() {
                     let o = if v.is_finite() { *v } else { 0.0 };
-                    if ch == 0 {
-                        ok_l = ok_l.max(o.abs());
-                    } else {
-                        ok_r = ok_r.max(o.abs());
+                    let oa = o.abs();
+                    if ch < MAX_OUTPUT_METERS {
+                        out_pk[ch] = out_pk[ch].max(oa);
                     }
-                    limited += (o.abs() > LIMITER_KNEE) as u64;
+                    if ch == 0 {
+                        ok_l = ok_l.max(oa);
+                    } else {
+                        ok_r = ok_r.max(oa);
+                    }
+                    limited += (oa > LIMITER_KNEE) as u64;
                     *v = soft_limit(o);
                 }
             }
@@ -300,6 +305,7 @@ impl BlockMixer {
             s.bus_meters.out.record(ok_l, ok_r);
             s.bus_meters.click.record(0.0, 0.0);
             s.bus_meters.monitor.record(mon_pk, mon_pk);
+            s.bus_meters.outputs.record(&out_pk, channels);
             store_max(&s.stats.max_callback_duration_us, t0.elapsed().as_micros() as u64);
             return;
         }
@@ -640,6 +646,7 @@ impl BlockMixer {
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
         let (mut mk_l, mut mk_r, mut ck, mut ok_l, mut ok_r) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut out_pk = [0.0f32; MAX_OUTPUT_METERS];
         let mut clk_pk = 0.0f32;
         let mut mon_pk = 0.0f32;
         // Muestras que tocaron el limitador en este bloque (se publican una vez al final).
@@ -698,12 +705,16 @@ impl BlockMixer {
                 let o = *v * out_env;
                 // Última red: una muestra no finita (de donde sea) sale como silencio, nunca como NaN al controlador.
                 let o = if o.is_finite() { o } else { 0.0 };
-                if ch == 0 {
-                    ok_l = ok_l.max(o.abs());
-                } else {
-                    ok_r = ok_r.max(o.abs());
+                let oa = o.abs();
+                if ch < MAX_OUTPUT_METERS {
+                    out_pk[ch] = out_pk[ch].max(oa);
                 }
-                limited += (o.abs() > LIMITER_KNEE) as u64;
+                if ch == 0 {
+                    ok_l = ok_l.max(oa);
+                } else {
+                    ok_r = ok_r.max(oa);
+                }
+                limited += (oa > LIMITER_KNEE) as u64;
                 *v = soft_limit(o);
             }
         }
@@ -720,6 +731,7 @@ impl BlockMixer {
         s.bus_meters.out.record(ok_l, ok_r);
         s.bus_meters.click.record(clk_pk, clk_pk);
         s.bus_meters.monitor.record(mon_pk, mon_pk);
+        s.bus_meters.outputs.record(&out_pk, channels);
 
         let vamping_now = s.is_vamping.load(Ordering::Relaxed);
         let clock_now = advance_clock(&s.current_frame, &s.clock_jumps, song_frames, vamping_now);

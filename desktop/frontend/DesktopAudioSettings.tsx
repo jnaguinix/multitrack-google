@@ -335,6 +335,7 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
       };
 
       await invoke('audio_set_config', { settings: settingsToSave });
+      window.dispatchEvent(new CustomEvent('omnitracks:audio-changed'));
       setSavingNotice('Guardado');
       setTimeout(() => setSavingNotice(''), 2500);
     } catch (err) {

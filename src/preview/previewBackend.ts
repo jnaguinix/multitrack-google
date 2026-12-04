@@ -241,17 +241,47 @@ export function createPreviewBackend() {
     const padMonitorLv = padState.activeMode && padState.monitor ? (tracks.find((x) => x.trackId === '__pad__')?.l ?? 0) : 0;
     const monitor = Math.min(0.98, Math.max(sentFromTracks, padMonitorLv) * monitorGain);
     const clickLv = playing && clickEnabled ? Math.min(0.9, 0.35 * clickGain * Math.abs(Math.sin(t * (bpm / 60) * Math.PI * clickSubdivision))) : 0;
-    return { tracks, main: pair(sum), cue: pair(clickLv * cueMasterGain), out: pair(sum), click: pair(clickLv), monitor: pair(monitor), clipped: false };
+    // Simular medidores reales por cada salida física según el ruteo activo del dispositivo elegido.
+    const rInfo = routingInfo(settings.deviceName, settings.host);
+    const outputs = new Array<number>(rInfo.channels).fill(0);
+    const blockFor = (cat: string) =>
+      rInfo.config.blocks.find((b) => b.items.includes(cat as any)) ??
+      rInfo.config.blocks.find((b) => b.items.includes('restoMusica'));
+    for (const trk of tracks) {
+      const ctl = controls.get(trk.trackId);
+      if (ctl?.monitorOnly) continue;
+      const cat = trk.trackId === '__pad__' ? 'pad' : ctl?.category ?? 'otros';
+      const blk = blockFor(cat);
+      if (!blk) continue;
+      if (blk.channels.length === 2) {
+        outputs[blk.channels[0]] = Math.max(outputs[blk.channels[0]], trk.l * masterGain);
+        outputs[blk.channels[1]] = Math.max(outputs[blk.channels[1]], trk.r * masterGain);
+      } else if (blk.channels.length === 1) {
+        const m = (trk.l + trk.r) * 0.5 * masterGain;
+        outputs[blk.channels[0]] = Math.max(outputs[blk.channels[0]], m);
+      }
+    }
+    const pushCue = (cat: 'click' | 'guia' | 'monitor', lv: number) => {
+      const blk = rInfo.config.blocks.find((b) => b.items.includes(cat));
+      if (!blk) return;
+      for (const ch of blk.channels) outputs[ch] = Math.max(outputs[ch], lv);
+    };
+    pushCue('click', clickLv * cueMasterGain);
+    pushCue('monitor', monitor);
+    return { tracks, main: pair(sum), cue: pair(clickLv * cueMasterGain), out: pair(sum), click: pair(clickLv), monitor: pair(monitor), outputs, clipped: false };
   };
 
   const snapshot = () => {
     tick();
     const sec = sectionAt(position);
+    const activeCh = deviceChannels(settings.deviceName, settings.host);
+    const openName = settings.deviceName ?? (settings.host.toUpperCase() === 'ASIO' ? 'UMC ASIO Driver (vista previa)' : 'Altavoces (vista previa)');
     return {
       isPlaying: playing,
       isBuffering: false,
       prefillDurationMs: 0,
       deviceDisconnected: false,
+      openDevice: { host: settings.host, name: openName, sampleRate: settings.sampleRate ?? 48000, channels: activeCh },
       positionSec: position,
       durationSec: duration,
       currentFrame: Math.round(position * PREVIEW_SAMPLE_RATE),
