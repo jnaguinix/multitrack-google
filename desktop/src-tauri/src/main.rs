@@ -1,3 +1,6 @@
+// Oculta la ventana negra de consola CMD en Windows al abrir compilaciones de producción (instalado o portable).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use omnitracks_desktop::{
     close_gate::{CloseDecision, CloseGate, CLOSE_EVENT, CLOSE_GRACE_MS},
     lan::{Device, Server},

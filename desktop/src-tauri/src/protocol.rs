@@ -78,6 +78,14 @@ pub struct Clock {
     pub playing: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
@@ -88,9 +96,15 @@ pub struct Track {
     pub muted: bool,
     pub pan: f64,
     pub soloed: bool,
+    #[serde(default)]
+    pub monitor: bool,
+    #[serde(default)]
+    pub monitor_only: bool,
+    #[serde(default = "default_true")]
+    pub can_monitor: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub revision: u32,
@@ -105,9 +119,35 @@ pub struct Snapshot {
     pub sections: Vec<MapSection>,
     pub vamping: bool,
     pub clock: Clock,
+    #[serde(default = "default_one")]
+    pub master_gain: f64,
+    #[serde(default = "default_one")]
+    pub monitor_gain: f64,
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub levels: Vec<u8>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            accepting_commands: false,
+            current_song: None,
+            next_song: None,
+            setlist: Vec::new(),
+            current_section: None,
+            next_section: None,
+            queued_jump: None,
+            sections: Vec::new(),
+            vamping: false,
+            clock: Clock::default(),
+            master_gain: 1.0,
+            monitor_gain: 1.0,
+            tracks: Vec::new(),
+            levels: Vec::new(),
+        }
+    }
 }
 
 impl Snapshot {
@@ -129,6 +169,8 @@ impl Snapshot {
         if role == Role::Mixer {
             fields.insert("revision".into(), self.revision.into());
             fields.insert("acceptingCommands".into(), self.accepting_commands.into());
+            fields.insert("masterGain".into(), json!(self.master_gain));
+            fields.insert("monitorGain".into(), json!(self.monitor_gain));
             fields.insert("levels".into(), json!(self.levels));
             fields.insert(
                 "tracks".into(),
@@ -142,6 +184,9 @@ impl Snapshot {
                         "muted": track.muted,
                         "pan": track.pan,
                         "soloed": track.soloed,
+                        "monitor": track.monitor,
+                        "monitorOnly": track.monitor_only,
+                        "canMonitor": track.can_monitor,
                     }))
                     .collect::<Vec<_>>()),
             );
@@ -208,11 +253,48 @@ pub enum MixCommand {
         track_index: usize,
         soloed: bool,
     },
+    SetTrackMonitor {
+        revision: u32,
+        track_index: usize,
+        monitor: bool,
+    },
+    SetTrackMonitorOnly {
+        revision: u32,
+        track_index: usize,
+        monitor_only: bool,
+    },
+    SetMasterGain {
+        revision: u32,
+        gain: f64,
+    },
+    SetMonitorGain {
+        revision: u32,
+        gain: f64,
+    },
 }
 
 impl MixCommand {
     pub fn target(&self, state: &Snapshot) -> Option<(String, String)> {
-        let (revision, index) = match *self {
+        if !state.accepting_commands {
+            return None;
+        }
+        let song_id = state.current_song.as_ref()?.id.clone();
+        match *self {
+            Self::SetMasterGain { revision, gain } => {
+                if revision != state.revision || !gain.is_finite() || !(0.0..=MAX_TRACK_GAIN).contains(&gain) {
+                    return None;
+                }
+                return Some((song_id, "__master__".into()));
+            }
+            Self::SetMonitorGain { revision, gain } => {
+                if revision != state.revision || !gain.is_finite() || !(0.0..=MAX_TRACK_GAIN).contains(&gain) {
+                    return None;
+                }
+                return Some((song_id, "__monitor__".into()));
+            }
+            _ => {}
+        }
+        let (revision, index, requires_monitor) = match *self {
             Self::SetTrackGain {
                 revision,
                 track_index,
@@ -221,7 +303,7 @@ impl MixCommand {
                 if !gain.is_finite() || !(0.0..=MAX_TRACK_GAIN).contains(&gain) {
                     return None;
                 }
-                (revision, track_index)
+                (revision, track_index, false)
             }
             Self::SetTrackPan {
                 revision,
@@ -231,7 +313,7 @@ impl MixCommand {
                 if !pan.is_finite() || !(-1.0..=1.0).contains(&pan) {
                     return None;
                 }
-                (revision, track_index)
+                (revision, track_index, false)
             }
             Self::SetTrackMute {
                 revision,
@@ -242,15 +324,27 @@ impl MixCommand {
                 revision,
                 track_index,
                 ..
-            } => (revision, track_index),
+            } => (revision, track_index, false),
+            Self::SetTrackMonitor {
+                revision,
+                track_index,
+                ..
+            }
+            | Self::SetTrackMonitorOnly {
+                revision,
+                track_index,
+                ..
+            } => (revision, track_index, true),
+            Self::SetMasterGain { .. } | Self::SetMonitorGain { .. } => unreachable!(),
         };
-        if !state.accepting_commands || revision != state.revision {
+        if revision != state.revision {
             return None;
         }
-        Some((
-            state.current_song.as_ref()?.id.clone(),
-            state.tracks.get(index)?.id.clone(),
-        ))
+        let track = state.tracks.get(index)?;
+        if requires_monitor && !track.can_monitor {
+            return None;
+        }
+        Some((song_id, track.id.clone()))
     }
 }
 

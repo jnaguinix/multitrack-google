@@ -1,11 +1,16 @@
 
-import type { SongProject, SongSection, TransportState } from '../../src/types/project';
+import type { SongProject, SongSection, TrackChannel, TransportState } from '../../src/types/project';
+import { isInstrumentTrack, orderTracksForDisplay } from '../../src/utils/instrumentCatalog';
 
 export type Command =
   | { type: 'setTrackGain'; revision: number; trackIndex: number; gain: number }
   | { type: 'setTrackMute'; revision: number; trackIndex: number; muted: boolean }
   | { type: 'setTrackPan'; revision: number; trackIndex: number; pan: number }
-  | { type: 'setTrackSolo'; revision: number; trackIndex: number; soloed: boolean };
+  | { type: 'setTrackSolo'; revision: number; trackIndex: number; soloed: boolean }
+  | { type: 'setTrackMonitor'; revision: number; trackIndex: number; monitor: boolean }
+  | { type: 'setTrackMonitorOnly'; revision: number; trackIndex: number; monitorOnly: boolean }
+  | { type: 'setMasterGain'; revision: number; gain: number }
+  | { type: 'setMonitorGain'; revision: number; gain: number };
 
 export interface Dispatch {
   id: number;
@@ -33,8 +38,12 @@ export type Clock = {
   playing: boolean;
 };
 
+function orderedTracks(project: SongProject | null | undefined): TrackChannel[] {
+  return project ? orderTracksForDisplay(project.tracks) : [];
+}
+
 export function trackIdentity(project: SongProject | null): string {
-  return JSON.stringify(project ? [project.id, project.tracks.map((track) => track.id)] : null);
+  return JSON.stringify(project ? [project.id, orderedTracks(project).map((track) => track.id)] : null);
 }
 
 function positiveInteger(value: number, fallback: number): number {
@@ -96,6 +105,7 @@ export function snapshot(
     && (playing ? elapsedMs >= 0 && elapsedMs < 1000 && Math.abs(predicted - positionSec) < 0.12
       : previousClock.positionSec === positionSec);
 
+  const ordered = orderedTracks(project);
   return {
     revision,
     acceptingCommands: Boolean(project && !activating && !transport.isMountingSong),
@@ -108,16 +118,27 @@ export function snapshot(
     sections: sectionMap(project),
     vamping: transport.isVamping,
     clock: canReuse ? previousClock : { positionSec, durationSec, sampledAtMs: nowMs, rate, playing },
-    tracks: project?.tracks.map(({ id, name, color, gain, muted, pan, soloed }) => ({
-      id, name, color: color || '', gain, muted, pan: Number.isFinite(pan) ? pan : 0, soloed: Boolean(soloed),
-    })) ?? [],
+    masterGain: project && Number.isFinite(project.masterGain) ? project.masterGain : 1,
+    monitorGain: project && Number.isFinite(project.monitorGain) ? (project.monitorGain as number) : 1,
+    tracks: ordered.map((track) => ({
+      id: track.id,
+      name: track.name,
+      color: track.color || '',
+      gain: track.gain,
+      muted: track.muted,
+      pan: Number.isFinite(track.pan) ? track.pan : 0,
+      soloed: Boolean(track.soloed),
+      monitor: Boolean(track.monitor),
+      monitorOnly: Boolean(track.monitorOnly),
+      canMonitor: isInstrumentTrack(track),
+    })),
   };
 }
 
 export function targets(command: Dispatch, project: SongProject | null, revision: number): boolean {
-  return project?.id === command.projectId
-    && command.command.revision === revision
-    && project?.tracks[command.command.trackIndex]?.id === command.trackId;
+  if (project?.id !== command.projectId || command.command.revision !== revision) return false;
+  if (command.command.type === 'setMasterGain' || command.command.type === 'setMonitorGain') return true;
+  return orderedTracks(project)[command.command.trackIndex]?.id === command.trackId;
 }
 
 /**
@@ -143,25 +164,69 @@ export function receiptFor(
 }
 
 export function matches(command: Dispatch, project: SongProject): boolean {
-  const track = project.tracks[command.command.trackIndex];
-  const [field, value] = mixChange(command.command);
-  return track[field] === value;
-}
-
-function mixChange(command: Command) {
-  switch (command.type) {
-    case 'setTrackGain': return ['gain', command.gain] as const;
-    case 'setTrackMute': return ['muted', command.muted] as const;
-    case 'setTrackPan': return ['pan', command.pan] as const;
-    case 'setTrackSolo': return ['soloed', command.soloed] as const;
+  const c = command.command;
+  if (c.type === 'setMasterGain') {
+    const cur = Number.isFinite(project.masterGain) ? project.masterGain : 1;
+    return Math.abs(cur - c.gain) < 1e-4;
+  }
+  if (c.type === 'setMonitorGain') {
+    const cur = Number.isFinite(project.monitorGain) ? (project.monitorGain as number) : 1;
+    return Math.abs(cur - c.gain) < 1e-4;
+  }
+  const track = project.tracks.find((t) => t.id === command.trackId);
+  if (!track) return false;
+  switch (c.type) {
+    case 'setTrackGain': return Math.abs(track.gain - c.gain) < 1e-4;
+    case 'setTrackMute': return Boolean(track.muted) === c.muted;
+    case 'setTrackPan': return Math.abs((Number.isFinite(track.pan) ? track.pan : 0) - c.pan) < 1e-4;
+    case 'setTrackSolo': return Boolean(track.soloed) === c.soloed;
+    case 'setTrackMonitor':
+      return Boolean(track.monitor) === c.monitor && (!c.monitor || !track.monitorOnly);
+    case 'setTrackMonitorOnly':
+      return Boolean(track.monitorOnly) === c.monitorOnly && (!c.monitorOnly || !track.monitor);
   }
 }
 
 export function applyMix(project: SongProject, commands: Dispatch[]): SongProject {
-  const tracks = [...project.tracks];
-  for (const { command } of commands) {
-    const [field, value] = mixChange(command);
-    tracks[command.trackIndex] = { ...tracks[command.trackIndex], [field]: value };
+  let next: SongProject = { ...project, tracks: [...project.tracks] };
+  for (const { trackId, command } of commands) {
+    if (command.type === 'setMasterGain') {
+      next = { ...next, masterGain: command.gain };
+      continue;
+    }
+    if (command.type === 'setMonitorGain') {
+      next = { ...next, monitorGain: command.gain };
+      continue;
+    }
+    const idx = next.tracks.findIndex((t) => t.id === trackId);
+    if (idx < 0) continue;
+    const prev = next.tracks[idx];
+    switch (command.type) {
+      case 'setTrackGain':
+        next.tracks[idx] = { ...prev, gain: command.gain };
+        break;
+      case 'setTrackMute':
+        next.tracks[idx] = { ...prev, muted: command.muted };
+        break;
+      case 'setTrackPan':
+        next.tracks[idx] = { ...prev, pan: command.pan };
+        break;
+      case 'setTrackSolo':
+        next.tracks[idx] = { ...prev, soloed: command.soloed };
+        break;
+      case 'setTrackMonitor':
+        // Exclusión mutua con Int.: activar Aur. apaga Int.
+        next.tracks[idx] = command.monitor
+          ? { ...prev, monitor: true, monitorOnly: false }
+          : { ...prev, monitor: false };
+        break;
+      case 'setTrackMonitorOnly':
+        // Exclusión mutua con Aur.: activar Int. apaga Aur.
+        next.tracks[idx] = command.monitorOnly
+          ? { ...prev, monitorOnly: true, monitor: false }
+          : { ...prev, monitorOnly: false };
+        break;
+    }
   }
-  return { ...project, tracks };
+  return next;
 }
