@@ -22,8 +22,34 @@
     <span id="link" class="link" data-state="off" role="status" aria-label="Sin conexión"><i></i><b id="link-text">Sin conexión</b></span>
   </header>
   <main data-ui>
-    <p id="connection" role="status">Conectando…</p>
-    <div class="layout">
+    <div id="connection-bar" hidden>
+      <p id="connection" role="status"></p>
+      <button id="reconnect-btn" type="button" hidden>Reconectar</button>
+    </div>
+    <section id="role-picker" aria-label="Elegir vista remota" hidden>
+      <h2>Elige tu vista</h2>
+      <p class="picker-hint">Guarda esta página en favoritos o en la pantalla de inicio de tu celular para usarla en cada servicio.</p>
+      <div class="picker-grid">
+        <a class="picker-card" href="/monitor">
+          <strong>Músicos</strong>
+          <span>Tiempo restante, secciones y setlist · acceso directo</span>
+        </a>
+        <a class="picker-card picker-card-mixer" href="/mezclador">
+          <strong>Sonidista</strong>
+          <span>Volumen, paneo, mute y solo por pista · requiere PIN</span>
+        </a>
+      </div>
+    </section>
+    <section id="pin-gate" aria-labelledby="pin-title" hidden>
+      <h2 id="pin-title">PIN de Sonidista</h2>
+      <p class="pin-hint">Ingresa el PIN que aparece en OmniTracks. Tu celular lo recordará mientras no cambie.</p>
+      <form id="pin-form" novalidate>
+        <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="8" autocomplete="one-time-code" placeholder="••••" aria-label="PIN de Sonidista" required>
+        <button id="pin-submit" type="submit">Entrar</button>
+      </form>
+      <p id="pin-error" role="alert"></p>
+    </section>
+    <div class="layout" id="app-layout">
       <div class="stage">
         <div class="dock">
           <section aria-labelledby="song" id="performance" hidden>

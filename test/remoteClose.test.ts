@@ -57,16 +57,17 @@ console.log('remoteClose: OK');
   assert(/addEventListener\('visibilitychange'/.test(source) && /addEventListener\('online'/.test(source), 'remote.js escucha visibilitychange y online');
 }
 
-// Recuperación automática si el navegador móvil borra la cookie al suspender el teléfono.
+// Recuperación automática si el navegador móvil borra la cookie al suspender el teléfono o cambia el PIN.
 {
-  type RecoveryResult = { action: 'continue' | 'ended'; message: string };
-  type SessionRecovery = (input: { repair: 'paired' | 'full' | 'rejected' | 'no-token' }) => RecoveryResult;
+  type RecoveryResult = { action: 'continue' | 'ended' | 'pin'; message: string };
+  type SessionRecovery = (input: { repair: 'paired' | 'full' | 'rejected' | 'blocked' | 'no-pin' }) => RecoveryResult;
   const recovery = source.match(/\/\/ <sessionRecovery>([\s\S]*?)\/\/ <\/sessionRecovery>/);
   assert(recovery !== null, 'remote.js marca la función con <sessionRecovery>…</sessionRecovery>');
   const sessionRecovery = new Function(`${recovery![1]}\nreturn sessionRecovery;`)() as SessionRecovery;
-  assert(sessionRecovery({ repair: 'paired' }).action === 'continue', 'cookie recuperada con el enlace vigente: sigue conectado');
-  assert(sessionRecovery({ repair: 'rejected' }).action === 'ended', 'enlace revocado o servidor reiniciado: fin de sesión');
-  assert(sessionRecovery({ repair: 'no-token' }).action === 'ended', 'sin enlace guardado: fin de sesión');
+  assert(sessionRecovery({ repair: 'paired' }).action === 'continue', 'cookie recuperada con el PIN vigente o Músicos directo: sigue conectado');
+  assert(sessionRecovery({ repair: 'rejected' }).action === 'pin', 'PIN cambiado o expulsión: vuelve a pedir PIN en vez de callejón sin salida');
+  assert(sessionRecovery({ repair: 'no-pin' }).action === 'pin', 'sin PIN guardado: pide PIN');
+  assert(sessionRecovery({ repair: 'blocked' }).action === 'pin', 'bloqueado por intentos (429): vuelve a pantalla de PIN con aviso');
   assert(sessionRecovery({ repair: 'full' }).action === 'ended', 'sin cupos (503): fin con aviso de cupo');
   assert(sessionRecovery({ repair: 'full' }).message.includes('cupo'), '503 avisa de falta de cupo');
   assert(!/fetch\(sessionUrl,\s*\{\s*cache:\s*'no-store'\s*\}\)/.test(source), 'toda consulta a /session incluye credentials same-origin');

@@ -2,6 +2,7 @@ use omnitracks_desktop::{
     close_gate::{CloseDecision, CloseGate, CLOSE_EVENT, CLOSE_GRACE_MS},
     lan::{Device, Server},
     protocol::{Dispatch, Receipt, Role, Snapshot},
+    remote_config::{RemoteConfig, RemoteConfigStore},
 };
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -13,7 +14,19 @@ use updates::{desktop_update_check, desktop_update_download, desktop_update_inst
 const PORT: u16 = 8765;
 
 #[derive(Default)]
-struct RemoteState(Mutex<Option<Server>>);
+pub struct RemoteState(Mutex<Option<Server>>);
+
+impl RemoteState {
+    /// Detiene el servidor LAN de forma ordenada si está activo (p. ej. antes de instalar una actualización).
+    pub async fn stop_if_running(&self) {
+        let server = self.0.lock().await.take();
+        if let Some(server) = server {
+            server.stop().await;
+        }
+    }
+}
+
+struct RemoteConfigState(Mutex<RemoteConfigStore>);
 
 #[derive(Serialize)]
 struct Interface {
@@ -47,8 +60,11 @@ struct Pairing {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ConnectionInfo {
     epoch: String,
+    base_url: String,
+    mixer_pin: String,
     pairings: Vec<Pairing>,
     devices: Vec<Device>,
 }
@@ -63,6 +79,8 @@ fn connection_info(server: &Server) -> Result<ConnectionInfo, String> {
         .collect::<Result<Vec<_>, String>>()?;
     Ok(ConnectionInfo {
         epoch: server.hub.epoch.clone(),
+        base_url: server.hub.base_url(),
+        mixer_pin: server.hub.mixer_pin(),
         pairings,
         devices: server.hub.devices(),
     })
@@ -74,17 +92,21 @@ struct Status {
     interfaces: Vec<Interface>,
     connection: Option<ConnectionInfo>,
     updates_enabled: bool,
+    config: RemoteConfig,
 }
 
 #[tauri::command]
 async fn remote_status(
     state: State<'_, RemoteState>,
+    config_state: State<'_, RemoteConfigState>,
     updater: State<'_, updates::PendingUpdate>,
 ) -> Result<Status, String> {
     let running = state.0.lock().await;
+    let config = config_state.0.lock().await.get();
     Ok(Status {
         interfaces: interfaces()?,
         updates_enabled: updater.enabled,
+        config,
         connection: running
             .as_ref()
             .filter(|server| server.is_running())
@@ -96,6 +118,7 @@ async fn remote_status(
 #[tauri::command]
 async fn remote_start(
     state: State<'_, RemoteState>,
+    config_state: State<'_, RemoteConfigState>,
     address: Ipv4Addr,
 ) -> Result<ConnectionInfo, String> {
     let mut running = state.0.lock().await;
@@ -108,8 +131,14 @@ async fn remote_start(
     {
         return Err("Selecciona una interfaz IPv4 privada de este equipo.".into());
     }
+    let mixer_pin = {
+        let mut store = config_state.0.lock().await;
+        // Recordar la interfaz elegida para el inicio automático en el siguiente servicio.
+        let _ = store.update(None, None, Some(Some(address.to_string())));
+        store.get().mixer_pin
+    };
     let addr = SocketAddr::from((address, PORT));
-    let server = Server::bind(addr).await.map_err(|error| {
+    let server = Server::bind_with_pin(addr, mixer_pin).await.map_err(|error| {
         tracing::warn!(%addr, %error, "LAN bind failed");
         format!("No se pudo abrir {addr}: {error}")
     })?;
@@ -142,14 +171,53 @@ async fn remote_stop(state: State<'_, RemoteState>, epoch: String) -> Result<(),
 #[tauri::command]
 async fn remote_kick(
     state: State<'_, RemoteState>,
+    config_state: State<'_, RemoteConfigState>,
     epoch: String,
     device_id: u32,
 ) -> Result<ConnectionInfo, String> {
     let running = state.0.lock().await;
     let server = active_server(&running, &epoch)?;
+    let before_pin = server.hub.mixer_pin();
     server.hub.kick(device_id);
-    // Expulsar renueva el enlace del rol: se devuelve la información al día para que la interfaz muestre el nuevo.
+    let after_pin = server.hub.mixer_pin();
+    if after_pin != before_pin {
+        let _ = config_state.0.lock().await.set_pin_direct(after_pin);
+    }
+    // Si era Sonidista, el PIN rotó y se persistió: se devuelve la información al día.
     connection_info(server)
+}
+
+#[tauri::command]
+async fn remote_update_config(
+    state: State<'_, RemoteState>,
+    config_state: State<'_, RemoteConfigState>,
+    mixer_pin: Option<String>,
+    auto_start: Option<bool>,
+    preferred_address: Option<String>,
+) -> Result<RemoteConfig, String> {
+    let next = config_state.0.lock().await.update(
+        mixer_pin,
+        auto_start,
+        preferred_address.map(Some),
+    )?;
+    let running = state.0.lock().await;
+    if let Some(server) = running.as_ref().filter(|s| s.is_running()) {
+        server.hub.set_mixer_pin(next.mixer_pin.clone());
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+async fn remote_regenerate_pin(
+    state: State<'_, RemoteState>,
+    config_state: State<'_, RemoteConfigState>,
+) -> Result<RemoteConfig, String> {
+    let next = config_state.0.lock().await.regenerate_pin()?;
+    let running = state.0.lock().await;
+    if let Some(server) = running.as_ref().filter(|s| s.is_running()) {
+        server.hub.set_mixer_pin(next.mixer_pin.clone());
+    }
+    Ok(next)
 }
 
 fn active_server<'a>(running: &'a Option<Server>, epoch: &str) -> Result<&'a Server, String> {
@@ -227,6 +295,10 @@ fn main() {
             app.manage(omnitracks_desktop::audio::output::AudioEngineState::new(
                 audio_settings_path,
             ));
+            let remote_settings_path = local_data.join("remote_settings.json");
+            app.manage(RemoteConfigState(Mutex::new(
+                RemoteConfigStore::load_or_create(remote_settings_path),
+            )));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -234,6 +306,8 @@ fn main() {
             remote_start,
             remote_stop,
             remote_kick,
+            remote_update_config,
+            remote_regenerate_pin,
             remote_exchange,
             desktop_update_check,
             desktop_update_download,

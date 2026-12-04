@@ -22,14 +22,16 @@ use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time};
 use tokio_util::sync::CancellationToken;
 
-const QUEUE_LIMIT: usize = 64;
+const QUEUE_LIMIT: usize = 96;
 const BATCH_LIMIT: usize = 8;
 const SESSION_LIMIT: usize = 16;
-const RATE_LIMIT: usize = 10;
+/// Margen amplio de comandos/s para el sonidista: evita falsos «rate limited» al mover faders o pulsar M/S rápido.
+const RATE_LIMIT: usize = 30;
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(2);
-const HEARTBEAT: Duration = Duration::from_secs(15);
-const SESSION_STALE: Duration = Duration::from_secs(40);
+/// Latido y caducidad ágiles para detectar pronto sockets congelados cuando un celular se suspende.
+const HEARTBEAT: Duration = Duration::from_secs(8);
+const SESSION_STALE: Duration = Duration::from_secs(20);
 /// Vigencia de la cookie de sesión en el móvil (12 h): sin `Max-Age`, los navegadores móviles y WebViews
 /// la tratan como cookie efímera y la borran al suspender el teléfono o recargar la pestaña.
 const SESSION_COOKIE_MAX_AGE_SECS: u64 = 12 * 60 * 60;
@@ -141,11 +143,6 @@ pub fn pairing_token() -> io::Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-struct PairingTokens {
-    monitor: String,
-    mixer: String,
-}
-
 struct Session {
     id: u32,
     role: Role,
@@ -194,39 +191,42 @@ pub struct Hub {
     host: String,
     origin: String,
     pub epoch: String,
-    /// Códigos de los enlaces de emparejamiento (Músicos, Sonidista). Cambian al expulsar un dispositivo (plan 3.4).
-    tokens: Mutex<PairingTokens>,
+    /// PIN persistente de Sonidista (Músicos entra directo sin PIN por ser solo lectura).
+    /// Cambia cuando el operador lo edita/regenera o expulsa a un Sonidista.
+    mixer_pin: Mutex<String>,
     cancel: CancellationToken,
     inner: Mutex<Inner>,
     latest: watch::Sender<Arc<Snapshot>>,
 }
 
 impl Hub {
-    fn new(addr: SocketAddr) -> io::Result<Self> {
+    fn new(addr: SocketAddr, mixer_pin: String) -> io::Result<Self> {
         Ok(Self {
             host: addr.to_string(),
             origin: format!("http://{addr}"),
             epoch: random_token()?,
-            tokens: Mutex::new(PairingTokens {
-                monitor: pairing_token()?,
-                mixer: pairing_token()?,
-            }),
+            mixer_pin: Mutex::new(mixer_pin),
             cancel: CancellationToken::new(),
             inner: Mutex::new(Inner::default()),
             latest: watch::channel(Arc::new(Snapshot::default())).0,
         })
     }
 
-    fn token(&self, role: Role) -> String {
-        let tokens = self.tokens.lock().expect("LAN tokens");
-        match role {
-            Role::Monitor => tokens.monitor.clone(),
-            Role::Mixer => tokens.mixer.clone(),
-        }
+    pub fn base_url(&self) -> String {
+        self.origin.clone()
     }
 
+    pub fn mixer_pin(&self) -> String {
+        self.mixer_pin.lock().expect("LAN pin").clone()
+    }
+
+    pub fn set_mixer_pin(&self, pin: String) {
+        *self.mixer_pin.lock().expect("LAN pin") = pin;
+    }
+
+    /// URL fija para cada rol (sin `#token` efímero: se puede guardar en favoritos del celular).
     pub fn pairing_url(&self, role: Role) -> String {
-        format!("{}/{}#{}", self.origin, role.path(), self.token(role))
+        format!("{}/{}", self.origin, role.path())
     }
 
     pub fn devices(&self) -> Vec<Device> {
@@ -246,11 +246,9 @@ impl Hub {
         devices
     }
 
-    /// Expulsa un dispositivo: cierra su socket, borra su sesión y cambia el código del enlace de su rol, para que
-    /// el enlace que se había compartido (el mismo que usó) ya no empareje (plan 3.4, H18). Los demás dispositivos
-    /// del rol siguen con su sesión; quien deba entrar de nuevo necesita el enlace nuevo. Devuelve `false` si no
-    /// había tal dispositivo o no se pudo generar el código nuevo (no se expulsa nada: sin enlace nuevo, expulsar
-    /// no serviría de nada).
+    /// Expulsa un dispositivo: cierra su socket y borra su sesión. Si el dispositivo expulsado es Sonidista,
+    /// también rota el PIN de Sonidista para que no pueda re-entrar automáticamente con el PIN anterior.
+    /// Los demás dispositivos conectados conservan su sesión activa.
     pub fn kick(&self, device_id: u32) -> bool {
         let mut inner = self.inner.lock().expect("LAN state");
         let Some((key, role)) = inner
@@ -260,19 +258,21 @@ impl Hub {
         else {
             return false;
         };
-        let fresh = match pairing_token() {
-            Ok(token) => token,
-            Err(error) => {
-                tracing::error!(device_id, %error, "no se pudo renovar el enlace; no se expulsa");
-                return false;
+        if role == Role::Mixer {
+            let current = self.mixer_pin.lock().expect("LAN pin").clone();
+            let mut fresh = match crate::remote_config::generate_pin() {
+                Ok(pin) => pin,
+                Err(error) => {
+                    tracing::error!(device_id, %error, "no se pudo renovar el PIN; no se expulsa");
+                    return false;
+                }
+            };
+            if fresh == current {
+                if let Ok(other) = crate::remote_config::generate_pin() {
+                    fresh = other;
+                }
             }
-        };
-        {
-            let mut tokens = self.tokens.lock().expect("LAN tokens");
-            match role {
-                Role::Monitor => tokens.monitor = fresh,
-                Role::Mixer => tokens.mixer = fresh,
-            }
+            *self.mixer_pin.lock().expect("LAN pin") = fresh;
         }
         if let Some(connection) = inner
             .sessions
@@ -282,7 +282,7 @@ impl Hub {
             connection.cancel.cancel();
         }
         inner.queue.retain(|pending| pending.device_id != device_id);
-        tracing::info!(device_id, ?role, "device revoked, pairing link renewed");
+        tracing::info!(device_id, ?role, "device revoked");
         true
     }
 
@@ -479,9 +479,15 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(addr: SocketAddr) -> io::Result<Self> {
+        let pin = crate::remote_config::generate_pin()?;
+        Self::bind_with_pin(addr, pin).await
+    }
+
+    pub async fn bind_with_pin(addr: SocketAddr, mixer_pin: String) -> io::Result<Self> {
         let listener = TcpListener::bind(addr).await?;
-        let hub = Arc::new(Hub::new(listener.local_addr()?)?);
+        let hub = Arc::new(Hub::new(listener.local_addr()?, mixer_pin)?);
         let app = Router::new()
+            .route("/", get(page))
             .route("/monitor", get(page))
             .route("/mezclador", get(page))
             .route("/remote.js", get(script))
@@ -580,7 +586,10 @@ async fn check_session(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairRequest {
-    token: String,
+    #[serde(default)]
+    pin: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 async fn pair(
@@ -595,16 +604,22 @@ async fn pair(
     };
     let ip = addr.ip();
     let now = Instant::now();
-    if hub.inner.lock().expect("LAN state").pair_failures.blocked(ip, now) {
-        tracing::warn!(?role, %ip, "pairing blocked: too many failed attempts");
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    if !hub.origin_ok(&headers)
-        || !bool::from(request.token.as_bytes().ct_eq(hub.token(role).as_bytes()))
-    {
-        hub.inner.lock().expect("LAN state").pair_failures.failed(ip, now);
-        tracing::warn!(?role, %ip, "pairing rejected");
+    if !hub.origin_ok(&headers) {
+        tracing::warn!(?role, %ip, "pairing origin rejected");
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if role == Role::Mixer {
+        if hub.inner.lock().expect("LAN state").pair_failures.blocked(ip, now) {
+            tracing::warn!(?role, %ip, "pairing blocked: too many failed attempts");
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        let provided = request.pin.or(request.token).unwrap_or_default();
+        let expected = hub.mixer_pin();
+        if !bool::from(provided.trim().as_bytes().ct_eq(expected.as_bytes())) {
+            hub.inner.lock().expect("LAN state").pair_failures.failed(ip, now);
+            tracing::warn!(?role, %ip, "mixer PIN rejected");
+            return StatusCode::FORBIDDEN.into_response();
+        }
     }
     if session_cookie(&headers, role).is_some_and(|key| hub.has_session(key, role)) {
         return StatusCode::NO_CONTENT.into_response();
@@ -888,11 +903,12 @@ mod tests {
 
     #[test]
     fn bounded_admission_and_batches() {
-        let hub = Hub::new("127.0.0.1:8765".parse().unwrap()).unwrap();
+        let hub = Hub::new("127.0.0.1:8765".parse().unwrap(), "4829".into()).unwrap();
         let state = ready_snapshot();
         hub.exchange(state.clone(), vec![]);
         let command = r#"{"type":"setTrackGain","revision":1,"trackIndex":0,"gain":0.6}"#;
-        for index in 0..7 {
+        let sessions = (QUEUE_LIMIT / RATE_LIMIT) + 1;
+        for index in 0..sessions {
             let key = format!("session-{index}");
             {
                 let mut inner = hub.inner.lock().unwrap();
@@ -909,7 +925,7 @@ mod tests {
                 );
             }
             let (_, connection_id, _) = hub.connect(&key, Role::Mixer, "127.0.0.1".into()).unwrap();
-            let remaining = QUEUE_LIMIT - index * RATE_LIMIT;
+            let remaining = QUEUE_LIMIT.saturating_sub(index * RATE_LIMIT);
             for _ in 0..RATE_LIMIT.min(remaining) {
                 assert_eq!(hub.enqueue(&key, connection_id, command), Ok(()));
             }
@@ -941,7 +957,7 @@ mod tests {
 
     #[test]
     fn slow_writer_keeps_latest_and_diffs_from_last_sent() {
-        let hub = Hub::new("127.0.0.1:8765".parse().unwrap()).unwrap();
+        let hub = Hub::new("127.0.0.1:8765".parse().unwrap(), "4829".into()).unwrap();
         let mut state = ready_snapshot();
         hub.exchange(state.clone(), vec![]);
         let mut reader = hub.latest.subscribe();

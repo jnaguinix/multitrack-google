@@ -64,8 +64,11 @@ pub async fn desktop_update_download(
 #[tauri::command]
 pub async fn desktop_update_install(
     state: State<'_, PendingUpdate>,
+    remote: State<'_, crate::RemoteState>,
     version: String,
 ) -> Result<(), String> {
+    // Apagar limpiamente el servidor LAN antes de lanzar el instalador para liberar el puerto 8765.
+    remote.stop_if_running().await;
     let mut pending = state.pending.lock().await;
     let (update, bytes) = pending
         .as_ref()

@@ -19,7 +19,7 @@ export default function DesktopUpdates({ invoke, canUpdate, enabled = true }: Pr
   async function advance() {
     if (busy || !enabled) return;
     if (!canUpdate()) {
-      setMessage('Detén la reproducción y apaga el servidor LAN para actualizar.');
+      setMessage('Detén la reproducción antes de actualizar.');
       return;
     }
     setBusy(true);
@@ -35,8 +35,8 @@ export default function DesktopUpdates({ invoke, canUpdate, enabled = true }: Pr
         setDownloaded(true);
         setMessage(`v${version} verificada. OmniTracks se cerrará al instalar.`);
       } else {
-        setMessage('Abriendo el instalador…');
-        // Instalar cierra la app: antes se guarda lo pendiente (un fader movido hace un instante).
+        setMessage('Cerrando servicios y abriendo el instalador…');
+        // Instalar cierra la app: antes se guarda lo pendiente y Rust apaga el servidor LAN limpiamente.
         await projectSaves.flushAll();
         await invoke('desktop_update_install', { version });
       }

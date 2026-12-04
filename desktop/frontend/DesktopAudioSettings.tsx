@@ -93,7 +93,6 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
   const [statusNotice, setStatusNotice] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [updatesEnabled, setUpdatesEnabled] = useState(false);
-  const [remoteRunning, setRemoteRunning] = useState(false);
 
   const [stats, setStats] = useState<AudioStreamStatsSnapshot>({
     underruns: 0,
@@ -176,13 +175,11 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
       }
 
       try {
-        const remote = await invoke<{ updatesEnabled?: boolean; connection?: unknown }>('remote_status');
+        const remote = await invoke<{ updatesEnabled?: boolean }>('remote_status');
         setUpdatesEnabled(Boolean(remote?.updatesEnabled));
-        setRemoteRunning(Boolean(remote?.connection));
       } catch {
         // catch-ok: si el estado remoto no responde, solo se oculta el botón de actualización
         setUpdatesEnabled(false);
-        setRemoteRunning(false);
       }
 
       setSelectedDeviceName(chooseSelectedDevice(savedConfig.deviceName, availableDevices).name);
@@ -489,7 +486,7 @@ export default memo(function DesktopAudioSettings({ triggerHost }: Props) {
           <DesktopUpdates
             invoke={invoke}
             enabled={updatesEnabled}
-            canUpdate={() => !playbackState.isPlaying && !remoteRunning}
+            canUpdate={() => !playbackState.isPlaying}
           />
         )}
 

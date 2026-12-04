@@ -1,12 +1,21 @@
 (() => {
   'use strict';
 
+  const isHome = location.pathname === '/' || location.pathname === '';
   const role = location.pathname === '/mezclador' ? 'mezclador' : 'monitor';
   const canMix = role === 'mezclador';
   const sessionUrl = '/session/' + role;
-  const token = location.hash.slice(1);
   const byId = (id) => document.getElementById(id);
+  const connectionBar = byId('connection-bar');
   const connection = byId('connection');
+  const reconnectBtn = byId('reconnect-btn');
+  const rolePicker = byId('role-picker');
+  const pinGate = byId('pin-gate');
+  const pinForm = byId('pin-form');
+  const pinInput = byId('pin-input');
+  const pinSubmit = byId('pin-submit');
+  const pinError = byId('pin-error');
+  const appLayout = byId('app-layout');
   const notice = byId('notice');
   const trackList = byId('tracks');
   const progress = byId('progress');
@@ -16,13 +25,27 @@
   const totalDuration = byId('duration');
   const songLabel = (song) => song ? song.title : '—';
 
+  function setStatus(message, showReconnect = false) {
+    connection.textContent = message || '';
+    reconnectBtn.hidden = !showReconnect;
+    connectionBar.hidden = !message && !showReconnect;
+  }
+
+  if (isHome) {
+    document.title = 'OmniTracks — Conexión remota';
+    byId('title').textContent = 'Conexión remota';
+    byId('link').hidden = true;
+    appLayout.hidden = true;
+    rolePicker.hidden = false;
+    return;
+  }
+
   // <closeAction>
   // Qué hacer cuando el portátil cierra el socket (plan 3.2, H20). Función pura: se prueba en test/remoteClose.test.ts.
   //  - 1008: el servidor cortó por comandos rechazados seguidos. La sesión sigue vigente: se reconecta.
   //  - 4403: sesión revocada o cerrada. Se pregunta al servidor si la cookie sigue vigente (`sessionStatus`):
-  //      401/403 = el portátil la quitó (expulsado, servidor reiniciado): fin, hay que abrir el enlace otra vez.
-  //      vigente y el socket duró menos de 3 s = otro dispositivo o pestaña con la misma sesión tomó el relevo:
-  //      no se pelea por ella (dos pestañas se echarían una a otra sin parar).
+  //      401/403 = el portátil la quitó (expulsado o reiniciado): fin de esa sesión (re-autentica o pide PIN).
+  //      vigente y el socket duró menos de 3 s = otro dispositivo o pestaña con la misma sesión tomó el relevo.
   //      vigente y llevaba rato abierto = se reconecta.
   //  - cualquier otro código (red, suspensión): se reconecta con espera creciente.
   const SUPERSEDED_MS = 3000;
@@ -30,7 +53,7 @@
     if (code === 1008) return { action: 'retry', message: 'Se pausó el envío por demasiados comandos seguidos. Reconectando…' };
     if (code !== 4403) return { action: 'retry', message: 'Sin conexión. Intentando reconectar…' };
     if (sessionStatus === 401 || sessionStatus === 403) {
-      return { action: 'ended', message: 'Sesión cerrada por el portátil. Abre el enlace otra vez para entrar.' };
+      return { action: 'ended', message: 'Sesión cerrada por el portátil.' };
     }
     if (sessionStatus === 204 && livedMs < SUPERSEDED_MS) {
       return { action: 'superseded', message: 'Esta sesión se abrió en otra pestaña o dispositivo. Cierra la otra o recarga esta página para volver aquí.' };
@@ -40,8 +63,8 @@
   // </closeAction>
   // <resumeAction>
   // Al volver el móvil a la pantalla o a la red (plan 6.9): un socket que se quedó «abierto» tras apagar la pantalla
-  // puede estar muerto y no avisar hasta 40 s después. Se reconecta de inmediato si no está abierto, si volvió la red o
-  // si lleva rato sin recibir nada. Una sesión terminada o tomada por otro dispositivo no se reconecta.
+  // puede estar muerto y no avisar hasta 20 s después. Se reconecta de inmediato si no está abierto, si volvió la red o
+  // si lleva rato sin recibir nada. Una sesión detenida a propósito no se reconecta sola.
   function resumeAction({ event, socketState, silentMs, stopped }) {
     if (stopped) return 'none';
     if (socketState !== 1) return 'reconnect';
@@ -51,24 +74,31 @@
   }
   // </resumeAction>
   // <sessionRecovery>
-  // Qué hacer cuando /session/{role} devuelve 401/403 (p. ej. el navegador móvil descartó la cookie al suspender)
-  // y el cliente intentó re-emparejar una sola vez con el enlace que abrió esta pestaña.
+  // Qué hacer cuando /session/{role} devuelve 401/403 (cookie descartada al suspender o servidor reiniciado)
+  // y el cliente intentó re-autenticar (sin PIN en Músicos, o con el PIN guardado en Sonidista).
   function sessionRecovery({ repair }) {
     if (repair === 'paired') return { action: 'continue', message: '' };
     if (repair === 'full') {
       return {
         action: 'ended',
-        message: 'El portátil no admite más dispositivos en este momento. Libera un cupo y vuelve a abrir el enlace.',
+        message: 'El portátil no admite más dispositivos en este momento. Libera un cupo y pulsa Reconectar.',
       };
     }
-    return { action: 'ended', message: 'Sesión terminada. Abre de nuevo el enlace del portátil.' };
+    if (repair === 'blocked') {
+      return {
+        action: 'pin',
+        message: 'Demasiados intentos de PIN. Espera un minuto y vuelve a intentarlo.',
+      };
+    }
+    return { action: 'pin', message: 'Ingresa el PIN actual de Sonidista para entrar.' };
   }
   // </sessionRecovery>
-  const PAIR_STORAGE_KEY = 'omnitracks_pair_' + role;
-  function readStoredToken() {
-    for (const store of [sessionStorage, localStorage]) {
+  const PIN_STORAGE_KEY = 'omnitracks_mixer_pin';
+  function readStoredPin() {
+    if (!canMix) return '';
+    for (const store of [localStorage, sessionStorage]) {
       try {
-        const saved = store.getItem(PAIR_STORAGE_KEY);
+        const saved = store.getItem(PIN_STORAGE_KEY);
         if (saved) return saved;
       } catch {
         // catch-ok: modo privado o almacenamiento restringido en el navegador móvil
@@ -76,17 +106,18 @@
     }
     return '';
   }
-  function saveStoredToken(value) {
-    for (const store of [sessionStorage, localStorage]) {
+  function saveStoredPin(value) {
+    if (!canMix) return;
+    for (const store of [localStorage, sessionStorage]) {
       try {
-        if (value) store.setItem(PAIR_STORAGE_KEY, value);
-        else store.removeItem(PAIR_STORAGE_KEY);
+        if (value) store.setItem(PIN_STORAGE_KEY, value);
+        else store.removeItem(PIN_STORAGE_KEY);
       } catch {
         // catch-ok: modo privado o almacenamiento restringido en el navegador móvil
       }
     }
   }
-  let pairingToken = token || readStoredToken();
+  let savedPin = readStoredPin();
   let state = {};
   let controls = [];
   let clock = null;
@@ -110,7 +141,24 @@
     details.append(summary, cues);
     byId('mix').classList.add('is-mixer');
   }
-  if (token) history.replaceState(null, '', location.pathname);
+  if (location.hash) history.replaceState(null, '', location.pathname);
+
+  function showPinGate(errorMessage = '') {
+    stopped = true;
+    clearTimeout(retryTimer);
+    setStatus('', false);
+    appLayout.hidden = true;
+    pinGate.hidden = false;
+    pinError.textContent = errorMessage;
+    pinInput.value = '';
+    pinInput.focus();
+  }
+
+  function hidePinGate() {
+    pinGate.hidden = true;
+    pinError.textContent = '';
+    appLayout.hidden = false;
+  }
 
   // En el teléfono el setlist empieza plegado para que lo esencial quepa sin hacer scroll.
   const wide = matchMedia('(min-width: 60rem)');
@@ -510,23 +558,33 @@
     if ('clock' in changes || 'currentSong' in changes) renderPlayState();
   }
 
-  async function tryRepair() {
-    if (!pairingToken) return 'no-token';
+  async function tryPair(pinOverride) {
+    const pin = canMix ? (pinOverride ?? savedPin) : '';
+    if (canMix && !pin) return 'no-pin';
     const response = await fetch(sessionUrl, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: pairingToken }),
+      body: JSON.stringify(canMix ? { pin } : {}),
       cache: 'no-store',
     });
-    if (response.ok) return 'paired';
+    if (response.ok) {
+      if (canMix) {
+        savedPin = pin;
+        saveStoredPin(pin);
+      }
+      return 'paired';
+    }
     if (response.status === 503) return 'full';
-    if (response.status === 401 || response.status === 403 || response.status === 429) {
-      pairingToken = '';
-      saveStoredToken('');
+    if (response.status === 429) return 'blocked';
+    if (response.status === 401 || response.status === 403) {
+      if (canMix) {
+        savedPin = '';
+        saveStoredPin('');
+      }
       return 'rejected';
     }
-    throw new Error('repair unavailable');
+    throw new Error('pair unavailable');
   }
 
   async function connect() {
@@ -535,17 +593,22 @@
       const session = await fetch(sessionUrl, { cache: 'no-store', credentials: 'same-origin' });
       if (seq !== connectSeq) return; // otra conexión más reciente tomó el relevo
       if (session.status === 401 || session.status === 403) {
-        const repair = await tryRepair();
+        const repair = await tryPair();
         if (seq !== connectSeq) return;
         const recovery = sessionRecovery({ repair });
+        if (recovery.action === 'pin' && canMix) {
+          showPinGate(repair === 'no-pin' ? '' : recovery.message);
+          return;
+        }
         if (recovery.action !== 'continue') {
           stopped = true;
-          connection.textContent = recovery.message;
+          setStatus(recovery.message, true);
           return;
         }
       } else if (!session.ok) {
         throw new Error('session unavailable');
       }
+      hidePinGate();
       const ws = new WebSocket('ws://' + location.host + '/ws/' + role);
       socket = ws;
       ws.onopen = () => {
@@ -555,7 +618,7 @@
         lastMessageAt = openedAt;
         renderLink();
         retryMs = 500;
-        connection.textContent = '';
+        setStatus('', false);
       };
       ws.onmessage = (event) => {
         if (seq !== connectSeq || ws !== socket) return;
@@ -580,43 +643,59 @@
           if (seq !== connectSeq || ws !== socket) return;
         }
         const next = closeAction({ code: event.code, sessionStatus, livedMs: Date.now() - openedAt });
-        if (next.action === 'ended' && pairingToken) {
-          try {
-            const repair = await tryRepair();
-            if (seq !== connectSeq || ws !== socket) return;
-            if (repair === 'paired') {
-              retry('Reconectando…');
+        if (next.action === 'ended') {
+          if (canMix) {
+            // Si OmniTracks se reinició con el mismo PIN, reconecta solo; si cambió el PIN o hubo expulsión, pide PIN.
+            try {
+              const repair = await tryPair();
+              if (seq !== connectSeq || ws !== socket) return;
+              if (repair === 'paired') {
+                retry('Reconectando…');
+                return;
+              }
+              const recovery = sessionRecovery({ repair });
+              if (recovery.action === 'pin') {
+                showPinGate(recovery.message);
+                return;
+              }
+              stopped = true;
+              setStatus(recovery.message, true);
+              return;
+            } catch {
+              // catch-ok: servidor momentáneamente caído; retry() espera a que OmniTracks vuelva
+              if (seq !== connectSeq || ws !== socket) return;
+              retry('Esperando a OmniTracks…');
               return;
             }
-          } catch {
-            // catch-ok: retry() muestra «Sin conexión. Intentando reconectar…» y vuelve a intentarlo
-            if (seq !== connectSeq || ws !== socket) return;
-            retry();
-            return;
           }
+          // En Músicos (sin PIN), una expulsión deliberada detiene el bucle y ofrece «Reconectar».
+          stopped = true;
+          setStatus(next.message, true);
+          return;
         }
         if (next.action === 'retry') retry(next.message);
         else {
           stopped = true;
-          connection.textContent = next.message;
+          setStatus(next.message, true);
         }
       };
     } catch {
       if (seq !== connectSeq) return;
-      // catch-ok: retry() muestra «Sin conexión. Intentando reconectar…» y vuelve a intentarlo
-      retry();
+      // catch-ok: retry() muestra «Esperando a OmniTracks…» y vuelve a intentarlo
+      retry('Esperando a OmniTracks…');
     }
   }
 
   function retry(message = 'Sin conexión. Intentando reconectar…') {
-    connection.textContent = message;
+    setStatus(message, true);
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, retryMs);
-    retryMs = Math.min(8000, retryMs * 2);
+    retryMs = Math.min(5000, retryMs * 2);
   }
 
   // Reconecta ya: descarta el socket viejo (sin que su cierre programe otro reintento) y abre uno nuevo.
   function reconnectNow() {
+    stopped = false;
     clearTimeout(retryTimer);
     const old = socket;
     if (old) {
@@ -634,9 +713,43 @@
     renderTracks(false);
     renderMeters();
     retryMs = 500;
-    connection.textContent = 'Reconectando…';
+    setStatus('Reconectando…', false);
     void connect();
   }
+
+  reconnectBtn.addEventListener('click', () => reconnectNow());
+
+  pinForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const entered = pinInput.value.trim();
+    if (!/^\d{4,8}$/.test(entered)) {
+      pinError.textContent = 'Escribe el PIN numérico (4 a 8 dígitos).';
+      return;
+    }
+    pinSubmit.disabled = true;
+    pinError.textContent = '';
+    try {
+      const result = await tryPair(entered);
+      if (result === 'paired') {
+        stopped = false;
+        hidePinGate();
+        setStatus('Conectando…', false);
+        await connect();
+      } else if (result === 'blocked') {
+        pinError.textContent = 'Demasiados intentos. Espera 1 minuto y vuelve a probar.';
+      } else if (result === 'full') {
+        pinError.textContent = 'No hay cupos libres en el portátil en este momento.';
+      } else {
+        pinError.textContent = 'PIN incorrecto. Revisa el número en OmniTracks.';
+        pinInput.select();
+      }
+    } catch {
+      // catch-ok: el portátil no respondió al validar el PIN
+      pinError.textContent = 'No se pudo conectar con OmniTracks. Comprueba que esté abierto en la misma Wi-Fi.';
+    } finally {
+      pinSubmit.disabled = false;
+    }
+  });
 
   function onResume(event) {
     const action = resumeAction({
@@ -656,34 +769,9 @@
   window.addEventListener('online', () => onResume('online'));
 
   async function start() {
-    try {
-      if (token) {
-        const response = await fetch(sessionUrl, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
-          cache: 'no-store',
-        });
-        if (response.status === 503) {
-          connection.textContent = 'El portátil no admite más dispositivos en este momento. Libera un cupo y vuelve a abrir el enlace.';
-          return;
-        }
-        if (!response.ok) {
-          if (response.status === 401 || response.status === 403 || response.status === 429) {
-            pairingToken = '';
-            saveStoredToken('');
-          }
-          throw new Error('pairing failed');
-        }
-        pairingToken = token;
-        saveStoredToken(token);
-      }
-      await connect();
-      setInterval(renderClock, 200);
-    } catch {
-      connection.textContent = 'No se pudo abrir la sesión. Abre el enlace vigente del portátil.';
-    }
+    setStatus('Conectando…', false);
+    setInterval(renderClock, 200);
+    await connect();
   }
 
   void start();
