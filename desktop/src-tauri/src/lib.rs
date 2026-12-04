@@ -3,6 +3,7 @@ pub mod close_gate;
 pub mod lan;
 pub mod library;
 pub mod protocol;
+pub mod remote_config;
 
 /// Asignador de pruebas que cuenta las asignaciones del hilo que lo activa. Sirve para exigir «cero
 /// asignaciones» en el código que se ejecuta dentro del callback de audio.

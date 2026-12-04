@@ -54,7 +54,11 @@ main {
   margin-inline: auto;
   padding: 0 max(16px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
-#connection:not(:empty), #notice:not(:empty) {
+#connection-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-top: 12px;
   padding: 9px 12px;
   border-inline-start: 2px solid var(--solo);
@@ -62,6 +66,83 @@ main {
   background: var(--surface);
   font-size: .875rem;
 }
+#connection-bar #connection { margin: 0; padding: 0; border: 0; background: none; }
+#reconnect-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#notice:not(:empty) {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-inline-start: 2px solid var(--solo);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface);
+  font-size: .875rem;
+}
+
+/* ---- Portada fija (/) y pantalla de PIN (/mezclador) ---- */
+#role-picker:not([hidden]), #pin-gate:not([hidden]) {
+  max-width: 28rem;
+  margin: 32px auto;
+  padding: 22px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  display: grid;
+  gap: 14px;
+}
+#role-picker h2, #pin-gate h2 { font-size: 1.125rem; font-weight: 700; }
+.picker-hint, .pin-hint { color: var(--muted); font-size: .875rem; }
+.picker-grid { display: grid; gap: 10px; }
+.picker-card {
+  display: grid;
+  gap: 4px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+.picker-card:hover { border-color: var(--accent); }
+.picker-card strong { font-size: 1rem; }
+.picker-card span { color: var(--muted); font-size: .8125rem; }
+.picker-card-mixer { border-inline-start: 3px solid var(--accent); }
+#pin-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+#pin-input {
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: .32em;
+  text-align: center;
+}
+#pin-submit {
+  min-height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #132321;
+  font: inherit;
+  font-size: .9375rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+#pin-error:not(:empty) { color: var(--mute); font-size: .875rem; }
 
 .layout { display: grid; gap: 20px; }
 .stage { min-width: 0; }

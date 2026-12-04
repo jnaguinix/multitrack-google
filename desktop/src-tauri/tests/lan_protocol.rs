@@ -49,20 +49,29 @@ async fn start() -> Server {
 
 fn pairing(server: &Server, role: Role) -> (SocketAddr, String) {
     let url = server.hub.pairing_url(role);
-    let (route, token) = url.split_once('#').unwrap();
-    let addr = route
+    assert!(!url.contains('#'), "las URLs remotas deben ser fijas sin #token: {url}");
+    let addr = url
         .trim_start_matches("http://")
         .split('/')
         .next()
         .unwrap()
         .parse()
         .unwrap();
-    (addr, token.into())
+    let pin = if role == Role::Mixer {
+        server.hub.mixer_pin()
+    } else {
+        String::new()
+    };
+    (addr, pin)
 }
 
-async fn post_pair(addr: SocketAddr, role: Role, token: &str) -> String {
+async fn post_pair(addr: SocketAddr, role: Role, pin: &str) -> String {
     let mut socket = TcpStream::connect(addr).await.unwrap();
-    let data = json!({ "token": token }).to_string();
+    let data = if pin.is_empty() {
+        json!({}).to_string()
+    } else {
+        json!({ "pin": pin }).to_string()
+    };
     let request = format!(
         "POST /session/{} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
         role.path(), data.len()
@@ -400,12 +409,11 @@ async fn dispatches_only_current_tracks_and_revokes_a_device() {
 }
 
 #[tokio::test]
-async fn kicking_a_device_rotates_the_pairing_link_of_its_role() {
+async fn kicking_a_mixer_rotates_pin_and_monitor_stays_open() {
     let server = start().await;
     server.hub.exchange(snapshot(1), vec![]);
     let (addr, old_cookie) = session(&server, Role::Mixer).await;
-    let (_, old_token) = pairing(&server, Role::Mixer);
-    let (_, monitor_token) = pairing(&server, Role::Monitor);
+    let (_, old_pin) = pairing(&server, Role::Mixer);
     let device = server.hub.devices();
     assert!(device.is_empty(), "sin socket abierto no hay dispositivo conectado");
     let origin = format!("http://{addr}");
@@ -418,35 +426,36 @@ async fn kicking_a_device_rotates_the_pairing_link_of_its_role() {
     };
     assert!(server.hub.kick(device.id));
 
-    // El enlace que se había compartido ya no empareja: quien fue expulsado no puede volver con él.
-    assert!(post_pair(addr, Role::Mixer, &old_token)
+    // El PIN viejo ya no sirve: quien fue expulsado no puede volver con él.
+    assert!(post_pair(addr, Role::Mixer, &old_pin)
         .await
         .starts_with("HTTP/1.1 403"));
-    let (_, new_token) = pairing(&server, Role::Mixer);
-    assert_ne!(new_token, old_token, "el enlace del rol expulsado cambia");
-    assert!(post_pair(addr, Role::Mixer, &new_token)
+    let (_, new_pin) = pairing(&server, Role::Mixer);
+    assert_ne!(new_pin, old_pin, "al expulsar un sonidista el PIN rota");
+    assert!(post_pair(addr, Role::Mixer, &new_pin)
         .await
         .starts_with("HTTP/1.1 204"));
-    // El otro rol no se toca.
-    let (_, same_monitor) = pairing(&server, Role::Monitor);
-    assert_eq!(same_monitor, monitor_token);
+    // Músicos sigue entrando directo sin PIN.
+    assert!(post_pair(addr, Role::Monitor, "")
+        .await
+        .starts_with("HTTP/1.1 204"));
     server.stop().await;
 }
 
 #[tokio::test]
 async fn pairing_failures_from_one_origin_are_limited() {
     let server = start().await;
-    let (addr, token) = pairing(&server, Role::Monitor);
+    let (addr, pin) = pairing(&server, Role::Mixer);
     for _ in 0..5 {
-        assert!(post_pair(addr, Role::Monitor, "no-es-el-codigo")
+        assert!(post_pair(addr, Role::Mixer, "0000")
             .await
             .starts_with("HTTP/1.1 403"));
     }
-    // Tras 5 fallos seguidos este origen queda bloqueado un rato, incluso con el código bueno.
-    assert!(post_pair(addr, Role::Monitor, "no-es-el-codigo")
+    // Tras 5 fallos seguidos este origen queda bloqueado un rato, incluso con el PIN bueno.
+    assert!(post_pair(addr, Role::Mixer, "0000")
         .await
         .starts_with("HTTP/1.1 429"));
-    assert!(post_pair(addr, Role::Monitor, &token)
+    assert!(post_pair(addr, Role::Mixer, &pin)
         .await
         .starts_with("HTTP/1.1 429"));
     server.stop().await;

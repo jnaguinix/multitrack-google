@@ -51,7 +51,16 @@
 .lt-remote-help ul { margin: 8px 0 0; padding-inline-start: 18px; list-style: disc; }
 .lt-remote-body .lt-remote-help li { display: list-item; border: 0; padding-block: 3px; font-size: 13px; }
 .lt-remote-help strong { color: var(--lt-text); }
-.lt-remote-pairings { display: grid; grid-template-columns: 1fr; gap: 14px; margin-bottom: 16px; }
-.lt-remote-pairings section { display: grid; justify-items: start; gap: 8px; padding: 14px; border: 1px solid var(--lt-line); border-radius: 12px; background: var(--lt-strip); }
-.lt-remote-pairings input { width: 100%; min-width: 0; border: 1px solid var(--lt-line); border-radius: 8px; padding: 9px 10px; background: var(--lt-bg); color: var(--lt-text); font-size: 13px; }
+.lt-remote-pairings { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 16px; }
+.lt-remote-pairings section { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--lt-line); border-radius: 12px; background: var(--lt-strip); }
+.lt-remote-url-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+.lt-remote-pairings input { flex: 1 1 auto; min-width: 0; border: 1px solid var(--lt-line); border-radius: 8px; padding: 8px 10px; background: var(--lt-bg); color: var(--lt-text); font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.lt-remote-autostart { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 13px; color: var(--lt-text); cursor: pointer; }
+.lt-remote-autostart input { width: 15px; height: 15px; accent-color: #4cc38a; cursor: pointer; }
+.lt-remote-pin-card { display: grid; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--lt-line); border-radius: 12px; background: var(--lt-strip); }
+.lt-remote-pin-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.lt-remote-pin-actions { display: flex; align-items: center; gap: 8px; }
+.lt-remote-pin-code { padding: 4px 12px; border: 1px solid var(--lt-line); border-radius: 8px; background: var(--lt-bg); color: #8dd6cd; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 18px; letter-spacing: .18em; }
+.lt-remote-pin-edit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lt-remote-pin-edit input { width: 140px; border: 1px solid var(--lt-line); border-radius: 8px; padding: 7px 10px; background: var(--lt-bg); color: var(--lt-text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; letter-spacing: .16em; text-align: center; }
 .lt-remote-body li { padding-block: 8px; border-bottom: 1px solid var(--lt-line); font-size: 13px; }

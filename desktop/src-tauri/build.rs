@@ -6,6 +6,8 @@ fn main() {
             "remote_start",
             "remote_stop",
             "remote_kick",
+            "remote_update_config",
+            "remote_regenerate_pin",
             "remote_exchange",
             "desktop_update_check",
             "desktop_update_download",

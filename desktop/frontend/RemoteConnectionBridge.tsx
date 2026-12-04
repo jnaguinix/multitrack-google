@@ -17,8 +17,9 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 type Role = 'monitor' | 'mixer';
 type Device = { id: number; role: Role; address: string };
 type Pairing = { role: Role; url: string };
-type Connection = { epoch: string; devices: Device[]; pairings: Pairing[] };
-type Status = { interfaces: { name: string; address: string }[]; connection: Connection | null; updatesEnabled: boolean };
+type RemoteConfig = { mixerPin: string; autoStart: boolean; preferredAddress: string | null };
+type Connection = { epoch: string; baseUrl: string; mixerPin: string; devices: Device[]; pairings: Pairing[] };
+type Status = { interfaces: { name: string; address: string }[]; connection: Connection | null; updatesEnabled: boolean; config: RemoteConfig };
 type Exchange = { commands: Dispatch[]; devices: Device[] };
 type Props = Pick<Source, 'project' | 'setlist'> & {
   triggerHost: HTMLElement | null;
@@ -33,8 +34,8 @@ const EXCHANGE_MS = 100;
 const COMMIT_TIMEOUT_MS = 600;
 const roleName: Record<Role, string> = { monitor: 'Músicos', mixer: 'Sonidista' };
 const roleHint: Record<Role, string> = {
-  monitor: 'Solo ve: tiempo restante, secciones y setlist.',
-  mixer: 'Controla volumen, paneo, mute y solo de cada pista.',
+  monitor: 'Solo lectura: tiempo restante, secciones y setlist. Entra directo sin PIN.',
+  mixer: 'Controla volumen, paneo, mute y solo. Pide el PIN de Sonidista una sola vez.',
 };
 
 /** IP del portátil dentro de una URL de emparejamiento (null si no se puede leer). */
@@ -74,7 +75,10 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [updatesEnabled, setUpdatesEnabled] = useState(false);
-  const [copied, setCopied] = useState<Role | null>(null);
+  const [config, setConfig] = useState<RemoteConfig>({ mixerPin: '', autoStart: false, preferredAddress: null });
+  const [editingPin, setEditingPin] = useState(false);
+  const [pinDraft, setPinDraft] = useState('');
+  const [copied, setCopied] = useState<string | null>(null);
   // Fallos seguidos del intercambio con el servidor local (0 = todo bien). El servidor sigue encendido mientras tanto.
   const [failures, setFailures] = useState(0);
 
@@ -100,7 +104,7 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
     setPairings((previous) => samePairings(previous, fresh) ? previous : fresh);
   }
 
-  async function refresh() {
+  async function refresh(allowAutoStart = false) {
     if (!invoke) return;
     setBusy(true);
     setNotice('');
@@ -108,9 +112,27 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
       const status = await invoke<Status>('remote_status');
       setInterfaces(status.interfaces);
       setUpdatesEnabled(status.updatesEnabled);
+      if (status.config) setConfig(status.config);
+      const preferred = status.config?.preferredAddress;
+      const chosenAddress =
+        (preferred && status.interfaces.some((entry) => entry.address === preferred) ? preferred : null)
+        ?? status.interfaces[0]?.address
+        ?? '';
       setAddress((previous) => status.interfaces.some((entry) => entry.address === previous)
-        ? previous : status.interfaces[0]?.address ?? '');
-      setRemoteConnection(status.connection);
+        ? previous : chosenAddress);
+      if (status.connection) {
+        setRemoteConnection(status.connection);
+      } else if (allowAutoStart && status.config?.autoStart && chosenAddress) {
+        try {
+          const started = await invoke<Connection>('remote_start', { address: chosenAddress });
+          setRemoteConnection(started);
+        } catch (error) {
+          console.warn('[OmniTracks LAN] No se pudo iniciar automáticamente el servidor remoto', error);
+          setRemoteConnection(null);
+        }
+      } else {
+        setRemoteConnection(null);
+      }
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
@@ -127,8 +149,60 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
         setRemoteConnection(null);
         await invoke('remote_stop', { epoch: connection.epoch });
       } else {
-        setRemoteConnection(await invoke<Connection>('remote_start', { address }));
+        const started = await invoke<Connection>('remote_start', { address });
+        setRemoteConnection(started);
+        setConfig((prev) => ({ ...prev, mixerPin: started.mixerPin || prev.mixerPin, preferredAddress: address }));
       }
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAutoStart(nextValue: boolean) {
+    if (!invoke) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      const updated = await invoke<RemoteConfig>('remote_update_config', {
+        autoStart: nextValue,
+        preferredAddress: address || undefined,
+      });
+      setConfig(updated);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCustomPin() {
+    if (!invoke) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      const updated = await invoke<RemoteConfig>('remote_update_config', { mixerPin: pinDraft });
+      setConfig(updated);
+      setEditingPin(false);
+      setPinDraft('');
+      setNotice(`PIN de Sonidista actualizado a ${updated.mixerPin}.`);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function regeneratePin() {
+    if (!invoke) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      const updated = await invoke<RemoteConfig>('remote_regenerate_pin');
+      setConfig(updated);
+      setEditingPin(false);
+      setNotice(`Nuevo PIN de Sonidista: ${updated.mixerPin}. Quien no esté conectado deberá escribirlo.`);
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
@@ -144,9 +218,12 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
       const updated = await invoke<Connection>('remote_kick', { epoch: connection.epoch, deviceId });
       setDevices((previous) => previous.filter((device) => device.id !== deviceId));
       setPairings((previous) => samePairings(previous, updated.pairings) ? previous : updated.pairings);
-      setNotice(kicked
-        ? `Dispositivo expulsado. El enlace de ${roleName[kicked.role]} cambió: el anterior ya no sirve; comparte el nuevo.`
-        : 'Dispositivo expulsado.');
+      if (updated.mixerPin) {
+        setConfig((prev) => ({ ...prev, mixerPin: updated.mixerPin }));
+      }
+      setNotice(kicked?.role === 'mixer'
+        ? `Sonidista expulsado. El PIN cambió automáticamente a ${updated.mixerPin} para impedir que vuelva a entrar con el anterior.`
+        : 'Dispositivo desconectado.');
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
@@ -154,8 +231,8 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
     }
   }
 
-  // Recover the current listener after a local WebView reload. No polling when off.
-  useEffect(() => { void refresh(); }, []);
+  // Al abrir OmniTracks recupera un servidor activo o lo enciende automáticamente si `autoStart` está activado.
+  useEffect(() => { void refresh(true); }, []);
 
   useEffect(() => {
     if (!invoke || !connection) return;
@@ -318,7 +395,7 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
           <div className="lt-remote-content" onKeyDown={(event) => event.stopPropagation()}>
             <DialogHeader title="Conexión remota" onClose={() => setOpen(false)} />
             <DialogBody className="lt-remote-body">
-        <p>Conecta el portátil y los teléfonos a la misma red local de confianza.</p>
+        <p>Las URLs son fijas para guardar en los celulares. Músicos entra directo; Sonidista usa el PIN.</p>
         <div className="lt-remote-options">
           {!connection && (
             <label className="lt-field">
@@ -336,12 +413,74 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
             {connection ? 'Apagar servidor LAN' : 'Encender servidor LAN'}
           </button>
         </div>
+
+        <label className="lt-remote-autostart">
+          <input
+            type="checkbox"
+            checked={config.autoStart}
+            disabled={busy}
+            onChange={(event) => void toggleAutoStart(event.target.checked)}
+          />
+          <span>Encender automáticamente al abrir OmniTracks (se detiene solo al actualizar)</span>
+        </label>
+
+        <section className="lt-remote-pin-card" aria-label="PIN de Sonidista">
+          <div className="lt-remote-pin-head">
+            <div>
+              <h3>PIN de Sonidista</h3>
+              <p className="lt-remote-hint">Los celulares lo recuerdan entre servicios mientras no cambies el PIN ni los expulses.</p>
+            </div>
+            {!editingPin && (
+              <div className="lt-remote-pin-actions">
+                <strong className="lt-remote-pin-code" aria-label="PIN actual">{config.mixerPin || '----'}</strong>
+                <button
+                  type="button"
+                  className="lt-control"
+                  disabled={busy}
+                  onClick={() => {
+                    setPinDraft(config.mixerPin);
+                    setEditingPin(true);
+                  }}
+                >
+                  Editar
+                </button>
+                <button type="button" className="lt-control" disabled={busy} onClick={() => void regeneratePin()}>
+                  Nuevo PIN
+                </button>
+              </div>
+            )}
+          </div>
+          {editingPin && (
+            <div className="lt-remote-pin-edit">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={8}
+                placeholder="4 a 8 dígitos"
+                aria-label="Nuevo PIN de Sonidista"
+                value={pinDraft}
+                onChange={(event) => setPinDraft(event.target.value.replace(/\D/g, ''))}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') void saveCustomPin();
+                  if (event.key === 'Escape') setEditingPin(false);
+                }}
+              />
+              <button type="button" className="lt-control lt-btn-primary" disabled={busy || pinDraft.length < 4} onClick={() => void saveCustomPin()}>
+                Guardar PIN
+              </button>
+              <button type="button" className="lt-control" disabled={busy} onClick={() => setEditingPin(false)}>
+                Cancelar
+              </button>
+            </div>
+          )}
+        </section>
+
         {notice && <p role="status">{notice}</p>}
         {connection && (
           <>
             <p className="lt-remote-status" role="status">
               <span className="lt-remote-dot" aria-hidden="true" />
-              Servidor activo en {urlHost(pairings[0]?.url ?? '') ?? 'la red local'}
+              Servidor activo en {urlHost(pairings[0]?.url ?? connection.baseUrl) ?? 'la red local'}
             </p>
             {failures > 0 && (
               <p className="lt-remote-warning" role="alert">
@@ -352,25 +491,46 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
             {staleAddress && (
               <p className="lt-remote-warning" role="alert">
                 La IP de este equipo cambió ({staleAddress} ya no existe). Apaga y enciende el servidor
-                para generar enlaces nuevos.
+                para escuchar en la IP actual.
               </p>
             )}
             <div className="lt-remote-pairings">
+              {connection.baseUrl && (
+                <section>
+                  <h3>URL fija principal (para guardar en favoritos)</h3>
+                  <p className="lt-remote-hint">Muestra el selector de Músicos y Sonidista. No cambia entre servicios.</p>
+                  <div className="lt-remote-url-row">
+                    <input aria-label="URL fija principal" readOnly value={connection.baseUrl}
+                      onFocus={(event) => event.currentTarget.select()} />
+                    <button type="button" className="lt-control lt-btn-primary" onClick={() => {
+                      void navigator.clipboard.writeText(connection.baseUrl).then(
+                        () => {
+                          setCopied('base');
+                          setNotice('');
+                        },
+                        () => setNotice('Selecciona la URL del campo y cópiala a mano.'),
+                      );
+                    }}>{copied === 'base' ? 'Copiada ✓' : 'Copiar'}</button>
+                  </div>
+                </section>
+              )}
               {pairings.map((pairing) => (
                 <section key={pairing.role}>
                   <h3>{roleName[pairing.role]}</h3>
                   <p className="lt-remote-hint">{roleHint[pairing.role]}</p>
-                  <input aria-label={'Enlace de ' + roleName[pairing.role].toLowerCase()} readOnly value={pairing.url}
-                    onFocus={(event) => event.currentTarget.select()} />
-                  <button type="button" className="lt-control lt-btn-primary" onClick={() => {
-                    void navigator.clipboard.writeText(pairing.url).then(
-                      () => {
-                        setCopied(pairing.role);
-                        setNotice('');
-                      },
-                      () => setNotice('Selecciona el enlace del campo y cópialo a mano.'),
-                    );
-                  }}>{copied === pairing.role ? 'Enlace copiado ✓' : 'Copiar enlace'}</button>
+                  <div className="lt-remote-url-row">
+                    <input aria-label={'URL fija de ' + roleName[pairing.role].toLowerCase()} readOnly value={pairing.url}
+                      onFocus={(event) => event.currentTarget.select()} />
+                    <button type="button" className="lt-control" onClick={() => {
+                      void navigator.clipboard.writeText(pairing.url).then(
+                        () => {
+                          setCopied(pairing.role);
+                          setNotice('');
+                        },
+                        () => setNotice('Selecciona la URL del campo y cópiala a mano.'),
+                      );
+                    }}>{copied === pairing.role ? 'Copiada ✓' : 'Copiar'}</button>
+                  </div>
                 </section>
               ))}
             </div>
@@ -402,7 +562,7 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
         {updatesEnabled && (
           <DesktopUpdates invoke={invoke} canUpdate={() => {
             const transport = audioEngine.getTransportState();
-            return !busy && !epoch.current && activationCount.current === 0 && !transport.isPlaying && !transport.isMountingSong;
+            return !busy && activationCount.current === 0 && !transport.isPlaying && !transport.isMountingSong;
           }} />
         )}
             </DialogBody>

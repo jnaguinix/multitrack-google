@@ -9,6 +9,8 @@
     "allow-remote-start",
     "allow-remote-stop",
     "allow-remote-kick",
+    "allow-remote-update-config",
+    "allow-remote-regenerate-pin",
     "allow-remote-exchange",
     "allow-desktop-update-check",
     "allow-desktop-update-download",
