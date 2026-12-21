@@ -8,6 +8,7 @@ import type { WizardFile, WizardMeta, WizardResult } from '../components/modals/
 import type { ScannedFolderInfo } from './nativeDialog';
 import { effectiveBus, getInstrument, instrumentIdFromName, numberedNames } from './instrumentCatalog';
 import { memoryKey } from './trackMapMemory';
+import { detectInstrumentFromFileName } from './trackNameDetector';
 import { MARKER_PALETTE } from './markerPalette';
 
 /** Datos que devuelve el motor por cada pista decodificada (`audio_import_tracks`). */
@@ -21,8 +22,10 @@ export interface DecodedTrackMeta {
 }
 
 /**
- * Filas del paso 2 del asistente: el instrumento sale de la pista con el mismo nombre de archivo en la canción que
- * se reimporta o, si no, de la memoria de mapeo (solo por nombre de archivo exacto).
+ * Filas del paso 2 del asistente. Prioridad:
+ * 1) Pista previa con el mismo nombre de archivo en la canción que se reimporta.
+ * 2) Memoria de mapeo del usuario (coincidencia exacta de nombre de archivo).
+ * 3) Sugerencia automática por nombre de pista (`detectInstrumentFromFileName`, marcada como `suggested`).
  */
 export function buildWizardFiles(
   scanned: ScannedFolderInfo,
@@ -35,12 +38,14 @@ export function buildWizardFiles(
     );
     const prevId = prevTrack ? instrumentIdFromName(prevTrack.name) : null;
     const rememberedId = memory[memoryKey(f.fileName)] ?? null;
+    const suggestedId = !prevId && !rememberedId ? detectInstrumentFromFileName(f.fileName) : null;
     return {
       id: f.trackId,
       fileName: f.fileName,
       durationSec: f.estDurationSec ?? null,
-      instrumentId: prevId ?? rememberedId,
+      instrumentId: prevId ?? rememberedId ?? suggestedId,
       remembered: !prevId && Boolean(rememberedId),
+      suggested: !prevId && !rememberedId && Boolean(suggestedId),
     };
   });
 }

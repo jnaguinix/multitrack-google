@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::audio::routing::{RoutingConfig as LegacyRoutingConfig, Source as LegacySource, MAX_OUTPUTS};
 
-/// Cantidad total de categorías direccionables en el motor (13 instrumentos + Resto + Click + Guía + Monitor).
-pub const N_CATEGORIES: usize = 17;
+/// Cantidad total de categorías direccionables en el motor (18 instrumentos + Resto + Click + Guía + Monitor).
+pub const N_CATEGORIES: usize = 22;
 
 /// Categoría lógica que se asigna a los bloques de salida física.
 ///
@@ -45,13 +45,21 @@ pub enum RouteCategory {
     Guia = 15,
     /// Pistas marcadas con «Aur.» (sala + auriculares) o «Int.» (solo auriculares).
     Monitor = 16,
+    Coros = 17,
+    GuitarraAcustica = 18,
+    GuitarraElectrica = 19,
+    Rhodes = 20,
+    Sintetizador = 21,
 }
 
 impl RouteCategory {
     pub const ALL: [RouteCategory; N_CATEGORIES] = [
         Self::Bajo,
         Self::Bateria,
+        Self::Coros,
         Self::Guitarra,
+        Self::GuitarraAcustica,
+        Self::GuitarraElectrica,
         Self::Loop,
         Self::Metales,
         Self::Organo,
@@ -59,7 +67,9 @@ impl RouteCategory {
         Self::Pad,
         Self::Percusion,
         Self::Piano,
+        Self::Rhodes,
         Self::Secuencia,
+        Self::Sintetizador,
         Self::Strings,
         Self::Voz,
         Self::RestoMusica,
@@ -68,10 +78,13 @@ impl RouteCategory {
         Self::Monitor,
     ];
 
-    pub const MUSIC_INSTRUMENTS: [RouteCategory; 13] = [
+    pub const MUSIC_INSTRUMENTS: [RouteCategory; 18] = [
         Self::Bajo,
         Self::Bateria,
+        Self::Coros,
         Self::Guitarra,
+        Self::GuitarraAcustica,
+        Self::GuitarraElectrica,
         Self::Loop,
         Self::Metales,
         Self::Organo,
@@ -79,7 +92,9 @@ impl RouteCategory {
         Self::Pad,
         Self::Percusion,
         Self::Piano,
+        Self::Rhodes,
         Self::Secuencia,
+        Self::Sintetizador,
         Self::Strings,
         Self::Voz,
     ];
@@ -109,6 +124,11 @@ impl RouteCategory {
             14 => Self::Click,
             15 => Self::Guia,
             16 => Self::Monitor,
+            17 => Self::Coros,
+            18 => Self::GuitarraAcustica,
+            19 => Self::GuitarraElectrica,
+            20 => Self::Rhodes,
+            21 => Self::Sintetizador,
             _ => Self::Otros,
         }
     }
@@ -118,17 +138,22 @@ impl RouteCategory {
         match s.trim().to_ascii_lowercase().as_str() {
             "bajo" | "bass" => Self::Bajo,
             "bateria" | "batería" | "drums" => Self::Bateria,
-            "guitarra" | "guitarra-acustica" | "guitarra-electrica" | "guitar" => Self::Guitarra,
+            "coros" | "bgvs" | "choir" => Self::Coros,
+            "guitarra" | "guitar" => Self::Guitarra,
+            "guitarra-acustica" | "guitarraacustica" | "acoustic" => Self::GuitarraAcustica,
+            "guitarra-electrica" | "guitarraelectrica" | "electric" => Self::GuitarraElectrica,
             "loop" | "fx" => Self::Loop,
             "metales" | "horns" | "brass" => Self::Metales,
             "organo" | "órgano" | "organ" => Self::Organo,
             "otros" | "other" | "custom" => Self::Otros,
-            "pad" | "sintetizador-pad" | "synth" => Self::Pad,
+            "pad" | "sintetizador-pad" => Self::Pad,
             "percusion" | "percusión" | "perc" => Self::Percusion,
             "piano" | "teclado" | "keys" => Self::Piano,
+            "rhodes" | "ep" | "electricpiano" => Self::Rhodes,
             "secuencia" | "sequence" => Self::Secuencia,
+            "sintetizador" | "synth" => Self::Sintetizador,
             "strings" | "cuerdas" => Self::Strings,
-            "voz" | "voz-alto" | "voz-principal" | "voz-soprano" | "voz-tenor" | "vox" | "coros" => Self::Voz,
+            "voz" | "voz-alto" | "voz-principal" | "voz-soprano" | "voz-tenor" | "vox" => Self::Voz,
             "restomusica" | "resto-musica" | "resto_musica" => Self::RestoMusica,
             "click" | "metronomo" | "metrónomo" => Self::Click,
             "guia" | "guía" | "guide" | "cue" | "cues" => Self::Guia,
@@ -141,7 +166,10 @@ impl RouteCategory {
         match self {
             Self::Bajo => "bajo",
             Self::Bateria => "bateria",
+            Self::Coros => "coros",
             Self::Guitarra => "guitarra",
+            Self::GuitarraAcustica => "guitarraAcustica",
+            Self::GuitarraElectrica => "guitarraElectrica",
             Self::Loop => "loop",
             Self::Metales => "metales",
             Self::Organo => "organo",
@@ -149,7 +177,9 @@ impl RouteCategory {
             Self::Pad => "pad",
             Self::Percusion => "percusion",
             Self::Piano => "piano",
+            Self::Rhodes => "rhodes",
             Self::Secuencia => "secuencia",
+            Self::Sintetizador => "sintetizador",
             Self::Strings => "strings",
             Self::Voz => "voz",
             Self::RestoMusica => "restoMusica",
@@ -163,7 +193,10 @@ impl RouteCategory {
         match self {
             Self::Bajo => "Bajo",
             Self::Bateria => "Batería",
+            Self::Coros => "Coros",
             Self::Guitarra => "Guitarra",
+            Self::GuitarraAcustica => "Guitarra acústica",
+            Self::GuitarraElectrica => "Guitarra eléctrica",
             Self::Loop => "Loop",
             Self::Metales => "Metales",
             Self::Organo => "Órgano",
@@ -171,7 +204,9 @@ impl RouteCategory {
             Self::Pad => "Pad",
             Self::Percusion => "Percusión",
             Self::Piano => "Piano",
+            Self::Rhodes => "Rhodes",
             Self::Secuencia => "Secuencia",
+            Self::Sintetizador => "Sintetizador",
             Self::Strings => "Strings",
             Self::Voz => "Voz",
             Self::RestoMusica => "Resto de música",

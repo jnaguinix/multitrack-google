@@ -7,8 +7,8 @@ import { Dialog, DialogHeader } from '../ui/Dialog';
  * ASISTENTE DE IMPORTACIÓN
  *
  * Paso 1 «Canción»: nombre, artista y datos musicales (solo al crear una canción nueva).
- * Paso 2 «Pistas»: el usuario elige a mano qué instrumento es cada archivo. No hay mapeo inteligente: lo único
- * que se rellena solo son elecciones anteriores con el nombre de archivo exacto, marcadas como «recordado».
+ * Paso 2 «Pistas»: sugiere el instrumento según elecciones previas exactas («recordado») o
+ * detección automática por nombre de pista («sugerido»); todo queda editable antes de importar.
  * ========================================================================== */
 
 export type ImportWizardMode = 'new-song' | 'add-tracks' | 'edit-tracks';
@@ -22,6 +22,8 @@ export interface WizardFile {
   instrumentId: string | null;
   /** `true` si lo eligió una importación anterior con este mismo nombre de archivo. */
   remembered?: boolean;
+  /** `true` si lo propuso la detección automática a partir del nombre del archivo. */
+  suggested?: boolean;
   /** Ignorar esta pista (no se importa). */
   skipped?: boolean;
 }
@@ -88,6 +90,9 @@ export const ImportWizardModal: React.FC<Props> = ({ mode, initialMeta, files, o
   );
   const [remembered, setRemembered] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(files.map((f) => [f.id, Boolean(f.remembered)]))
+  );
+  const [suggested, setSuggested] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(files.map((f) => [f.id, Boolean(f.suggested)]))
   );
 
   const titleRef = useRef<HTMLInputElement>(null);
@@ -238,8 +243,8 @@ export const ImportWizardModal: React.FC<Props> = ({ mode, initialMeta, files, o
           ) : (
             <div>
               <p className="text-xs text-studio-muted mb-3">
-                Elige qué instrumento es cada archivo. El nombre del archivo no importa: en la app se verá el del
-                instrumento.
+                Revisa o ajusta el instrumento de cada archivo. Los sugeridos automáticamente o recordados de otras
+                canciones se pueden cambiar antes de importar.
               </p>
               <ul className="space-y-1.5" aria-label="Pistas a importar">
                 {files.map((f, i) => {
@@ -263,6 +268,11 @@ export const ImportWizardModal: React.FC<Props> = ({ mode, initialMeta, files, o
                               · recordado
                             </span>
                           )}
+                          {!remembered[f.id] && suggested[f.id] && value && (
+                            <span className="text-sky-400" title="Sugerido automáticamente por el nombre del archivo — cámbialo si no corresponde">
+                              · sugerido
+                            </span>
+                          )}
                           {numbered && <span className="text-neutral-400">· se llamará «{finalName}»</span>}
                         </p>
                       </div>
@@ -280,6 +290,7 @@ export const ImportWizardModal: React.FC<Props> = ({ mode, initialMeta, files, o
                           onChange={(e) => {
                             setChoice((c) => ({ ...c, [f.id]: e.target.value }));
                             setRemembered((r) => ({ ...r, [f.id]: false }));
+                            setSuggested((s) => ({ ...s, [f.id]: false }));
                           }}
                           aria-label={`Instrumento de ${f.fileName}`}
                           className={`w-full appearance-none bg-studio-ground border rounded-lg pl-7 pr-2 py-1.5 text-sm focus:outline-none focus:border-studio-accent cursor-pointer ${

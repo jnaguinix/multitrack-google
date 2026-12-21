@@ -9,13 +9,17 @@
 import type { TrackChannel } from '../../src/types/project';
 import {
   INSTRUMENTS,
+  instrumentIdToRouteCategory,
   trackRouteCategory as catalogTrackRouteCategory,
 } from '../../src/utils/instrumentCatalog';
 
 export type MusicCategory =
   | 'bajo'
   | 'bateria'
+  | 'coros'
   | 'guitarra'
+  | 'guitarraAcustica'
+  | 'guitarraElectrica'
   | 'loop'
   | 'metales'
   | 'organo'
@@ -23,7 +27,9 @@ export type MusicCategory =
   | 'pad'
   | 'percusion'
   | 'piano'
+  | 'rhodes'
   | 'secuencia'
+  | 'sintetizador'
   | 'strings'
   | 'voz'
   | 'restoMusica';
@@ -80,7 +86,7 @@ export interface RoutingInfo {
 
 export const MUSIC_CATEGORIES: readonly RouteCategoryMeta[] = [
   ...INSTRUMENTS.map((inst) => ({
-    id: inst.id as RouteCategory,
+    id: instrumentIdToRouteCategory(inst.id) as RouteCategory,
     label: inst.label,
     group: 'music' as const,
     color: inst.color,
