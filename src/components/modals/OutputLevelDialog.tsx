@@ -98,10 +98,10 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
           }}
         >
           <div className="min-w-0">
-            <div className="text-sm font-medium text-neutral-100">
+            <div className="text-sm font-medium text-[var(--lt-text)]">
               {settings.enabled ? 'Activado' : 'Activar emparejado automático'}
             </div>
-            <p className="text-xs text-neutral-400">
+            <p className="text-xs text-[var(--lt-mut)]">
               {settings.enabled
                 ? 'Las canciones se ajustan solas al cambiar de tema.'
                 : 'Apagado: cada canción suena a su volumen original.'}
@@ -112,12 +112,12 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
               settings.enabled
                 ? 'border-[var(--lt-accent)] bg-[var(--lt-accent)]'
-                : 'border-neutral-600 bg-neutral-800'
+                : 'border-[var(--lt-line)] bg-[var(--lt-strip)]'
             }`}
           >
             <span
               className={`block h-4 w-4 rounded-full shadow transition-transform ${
-                settings.enabled ? 'translate-x-5.5 bg-[#0b2b27]' : 'translate-x-0.5 bg-neutral-300'
+                settings.enabled ? 'translate-x-5.5 bg-[#0b2b27]' : 'translate-x-0.5 bg-[var(--lt-mut)]'
               }`}
             />
           </span>
@@ -126,9 +126,9 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
         {/* 3 opciones claras para cualquier persona */}
         <div className={settings.enabled ? '' : 'opacity-60'}>
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-neutral-200">Elige qué tan fuerte quieres la salida</span>
+            <span className="text-xs font-medium text-[var(--lt-text)]">Elige qué tan fuerte quieres la salida</span>
             {activePreset === 'custom' && (
-              <span className="text-xs text-amber-300">Personalizado</span>
+              <span className="text-xs text-[var(--lt-solo)]">Personalizado</span>
             )}
           </div>
           <div className="grid grid-cols-3 gap-2">
@@ -143,11 +143,11 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                   onClick={() => applyPreset(preset)}
                   className="lt-choice flex-col items-start gap-1 text-left"
                 >
-                  <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-neutral-100">
+                  <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-[var(--lt-text)]">
                     <span>{preset.label}</span>
                     {selected && <Check size={14} className="shrink-0 text-[var(--lt-accent)]" aria-hidden="true" />}
                   </span>
-                  <span className="text-[11px] leading-snug text-neutral-400">{preset.hint}</span>
+                  <span className="text-xs leading-snug text-[var(--lt-mut)]">{preset.hint}</span>
                 </button>
               );
             })}
@@ -157,7 +157,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
         {/* Vista previa en lenguaje humano */}
         <div className="lt-facts">
           <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-neutral-200">
+            <span className="text-xs font-medium text-[var(--lt-text)]">
               Qué pasará con tu Setlist ({rows.length})
             </span>
             <div className="flex items-center gap-2.5">
@@ -166,20 +166,20 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                   type="button"
                   onClick={onRecalculate}
                   disabled={isRecalculating}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lt-accent)] hover:underline disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--lt-accent)] hover:underline disabled:opacity-60 cursor-pointer"
                   title="Volver a medir el volumen usando tus faders y mutes actuales"
                 >
-                  <RefreshCw size={11} className={isRecalculating ? 'animate-spin' : ''} aria-hidden="true" />
+                  <RefreshCw size={12} className={isRecalculating ? 'animate-spin' : ''} aria-hidden="true" />
                   <span>{isRecalculating ? 'Calculando…' : 'Recalcular'}</span>
                 </button>
               )}
-              <span className="inline-flex items-center gap-1 text-[11px] text-neutral-400">
+              <span className="inline-flex items-center gap-1 text-xs text-[var(--lt-mut)]">
                 <ShieldCheck size={12} aria-hidden="true" /> Click, Guía y Monitor intactos
               </span>
             </div>
           </div>
           {rows.length === 0 ? (
-            <p className="text-xs text-neutral-400">Añade canciones al Setlist para ver cómo quedará cada una.</p>
+            <p className="text-xs text-[var(--lt-mut)]">Añade canciones al Setlist para ver cómo quedará cada una.</p>
           ) : (
             <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
               {rows.map(({ song, padOnly, adj }) => {
@@ -201,18 +201,18 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                     className="flex items-center justify-between gap-3 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-2.5 py-2 text-xs"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-neutral-100">{song.title}</div>
-                      {detail && <div className="truncate text-[11px] text-neutral-400">{detail}</div>}
+                      <div className="truncate font-medium text-[var(--lt-text)]">{song.title}</div>
+                      {detail && <div className="truncate text-xs text-[var(--lt-mut)]">{detail}</div>}
                     </div>
                     <span
                       className={`shrink-0 font-semibold tabular-nums ${
                         padOnly || adj.status === 'unmeasured' || adj.status === 'off'
-                          ? 'text-neutral-400'
+                          ? 'text-[var(--lt-mut)]'
                           : adj.status === 'boost'
                             ? 'text-[var(--lt-accent)]'
                             : adj.status === 'cut' || adj.status === 'limited'
                               ? 'text-[var(--lt-solo)]'
-                              : 'text-neutral-200'
+                              : 'text-[var(--lt-text)]'
                       }`}
                     >
                       {padOnly ? 'Pad · protegido' : adj.label}
@@ -230,7 +230,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
             aria-expanded={showAdvanced}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-neutral-100 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--lt-mut)] hover:text-[var(--lt-text)] cursor-pointer"
           >
             {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <span>Ajuste fino (dB)</span>
@@ -238,13 +238,13 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
 
           {showAdvanced && (
             <div className="mt-3 space-y-3">
-              <p className="text-[11px] text-neutral-400">
-                En audio digital, <strong className="text-neutral-200">0 dB</strong> es el máximo antes de distorsionar (no hay más arriba). Por eso el volumen normal suele estar entre −16 y −14 dB.
+              <p className="text-xs text-[var(--lt-mut)]">
+                En audio digital, <strong className="text-[var(--lt-text)]">0 dB</strong> es el máximo antes de distorsionar (no hay más arriba). Por eso el volumen normal suele estar entre −16 y −14 dB.
               </p>
               <div>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium text-neutral-200">Piso (volumen mínimo)</span>
-                  <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.floorDb, { decimals: 0 })}</span>
+                  <span className="text-xs font-medium text-[var(--lt-text)]">Piso (volumen mínimo)</span>
+                  <span className="text-xs font-mono text-[var(--lt-mut)]">{formatPlainDb(settings.floorDb, { decimals: 0 })}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {FLOOR_DB_OPTIONS.map((db) => (
@@ -259,15 +259,15 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="mt-1 text-[11px] text-neutral-400">
+                <p className="mt-1 text-xs text-[var(--lt-mut)]">
                   Más cerca de 0 dB = sube más las canciones suaves.
                 </p>
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium text-neutral-200">Techo (máximo permitido)</span>
-                  <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.ceilingDb, { decimals: 0 })}</span>
+                  <span className="text-xs font-medium text-[var(--lt-text)]">Techo (máximo permitido)</span>
+                  <span className="text-xs font-mono text-[var(--lt-mut)]">{formatPlainDb(settings.ceilingDb, { decimals: 0 })}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {CEILING_DB_OPTIONS.map((db) => (
@@ -282,15 +282,15 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="mt-1 text-[11px] text-neutral-400">
+                <p className="mt-1 text-xs text-[var(--lt-mut)]">
                   Ninguna salida de música pasará de este límite.
                 </p>
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium text-neutral-200">Subida automática máxima</span>
-                  <span className="text-xs font-mono text-neutral-400">
+                  <span className="text-xs font-medium text-[var(--lt-text)]">Subida automática máxima</span>
+                  <span className="text-xs font-mono text-[var(--lt-mut)]">
                     {formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })}
                   </span>
                 </div>
@@ -307,7 +307,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="mt-1 text-[11px] text-neutral-400">
+                <p className="mt-1 text-xs text-[var(--lt-mut)]">
                   Evita subir ruido de fondo si una canción es muy bajita.
                 </p>
               </div>
