@@ -739,6 +739,8 @@ export default function App() {
                 onEditTracks={() => setIsEditTracksOpen(true)}
                 onSeekSeconds={handleSeekSeconds}
                 onJumpSection={handleJumpSection}
+                outputLevelSettings={outputLevelSettings}
+                onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
               />
             ) : (
               <MixerEmpty onGoToSetlist={() => handleSelectView('setlist')} />

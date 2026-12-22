@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { Gauge } from 'lucide-react';
 import {
   MetersSnapshot,
   SongProject,
@@ -12,6 +13,12 @@ import { hasAnyMonitorSend } from '../utils/trackMonitorMode';
 import { computeMixerLevels, padLevels, trackLevels } from '../utils/mixerLevels';
 import { DEFAULT_PAD_GAIN, isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex } from '../utils/padSong';
 import { SongMapStrip } from './SongMapStrip';
+import {
+  computeSongLevelAdjustment,
+  formatPlainDb,
+  formatWindowBadge,
+  type OutputLevelSettings,
+} from '../utils/outputLevelPolicy';
 import {
   FADER_GAIN_TICKS as GAIN_TICKS,
   FADER_MAX_DB as MAX_DB,
@@ -365,6 +372,9 @@ export interface MultitrackMixerProps {
   /** Mapa de la canción en la página Mezcla: clic en la onda para mover el cursor, clic en una sección para saltar. */
   onSeekSeconds?: (seconds: number) => void;
   onJumpSection?: (sectionId: string) => void;
+  /** Ajustes de la ventana de salida (piso y techo en dB) para mostrar el acceso rápido en Mezcla. */
+  outputLevelSettings?: OutputLevelSettings;
+  onOpenOutputLevel?: () => void;
 }
 
 export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
@@ -391,8 +401,14 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
   onPickInstrument,
   onSeekSeconds,
   onJumpSection,
+  outputLevelSettings,
+  onOpenOutputLevel,
 }) => {
   const padOnly = isPadOnlySong(project);
+  const outputAdj =
+    outputLevelSettings && !padOnly
+      ? computeSongLevelAdjustment(project, outputLevelSettings)
+      : null;
   const padEnabled = project.padEnabled !== false;
   const padGain = project.padGain ?? DEFAULT_PAD_GAIN;
   const anySolo = project.tracks.some((t) => t.soloed);
@@ -448,7 +464,27 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            {onOpenOutputLevel && outputLevelSettings && (
+              <button
+                type="button"
+                onClick={onOpenOutputLevel}
+                className={`lt-control inline-flex items-center gap-1.5 text-xs tabular-nums ${
+                  outputLevelSettings.enabled
+                    ? 'border-[var(--lt-accent)]/40 text-[var(--lt-accent)]'
+                    : 'text-[var(--lt-mut)]'
+                }`}
+                title="Emparejar volumen del Setlist y ver sugerencias para los faders"
+              >
+                <Gauge size={14} aria-hidden="true" />
+                <span>
+                  {formatWindowBadge(outputLevelSettings)}
+                  {outputAdj && (outputAdj.status === 'boost' || outputAdj.status === 'cut')
+                    ? ` · ${formatPlainDb(outputAdj.autoGainDb, { signed: true })}`
+                    : ''}
+                </span>
+              </button>
+            )}
             {!padOnly && onEditTracks && (
               <button
                 type="button"
