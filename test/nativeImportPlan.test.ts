@@ -44,8 +44,10 @@ const track = (over: Partial<TrackChannel>): TrackChannel => ({
 // ---- Asistente
 {
   const files = buildWizardFiles(scanned, null, { 'gtr a.wav': 'guitarra' });
-  assert(files.length === 4 && files[0].instrumentId === 'guitarra' && files[0].remembered === true, 'la memoria (solo por nombre exacto) propone el instrumento');
-  assert(files[1].instrumentId === null && !files[1].remembered, 'sin memoria queda sin asignar');
+  assert(files.length === 4 && files[0].instrumentId === 'guitarra' && files[0].remembered === true && !files[0].suggested, 'la memoria (solo por nombre exacto) tiene prioridad sobre la sugerencia');
+  assert(files[1].instrumentId === 'guitarra' && !files[1].remembered && files[1].suggested === true, 'Gtr B.wav se sugiere automáticamente como guitarra');
+  assert(files[2].instrumentId === null && !files[2].remembered && !files[2].suggested, 'sin memoria ni coincidencia clara queda sin asignar');
+  assert(files[3].instrumentId === 'secuencia' && files[3].suggested === true, 'Seq.wav suelto se sugiere como secuencia');
   const meta = buildWizardMeta(scanned, null, null);
   assert(meta.artist === '', '«Artista Desconocido» no se toma como dato');
   assert(meta.bpm === 90 && meta.key === 'D' && meta.beatsPerBar === 4, 'tempo y tono leídos de la carpeta');

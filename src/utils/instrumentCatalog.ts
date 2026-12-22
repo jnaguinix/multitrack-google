@@ -27,7 +27,10 @@ export interface InstrumentDef {
 export const INSTRUMENTS: readonly InstrumentDef[] = [
   { id: 'bajo', label: 'Bajo', role: 'bass', color: '#DC2626' },
   { id: 'bateria', label: 'Batería', role: 'drums', color: '#D97706' },
+  { id: 'coros', label: 'Coros', role: 'vox', color: '#F472B6' },
   { id: 'guitarra', label: 'Guitarra', role: 'guitar', color: '#059669' },
+  { id: 'guitarra-acustica', label: 'Guitarra acústica', role: 'guitar', color: '#10B981' },
+  { id: 'guitarra-electrica', label: 'Guitarra eléctrica', role: 'guitar', color: '#15803D' },
   { id: 'loop', label: 'Loop', role: 'fx', color: '#64748B' },
   { id: 'metales', label: 'Metales', role: 'custom', color: '#CA8A04' },
   { id: 'organo', label: 'Órgano', role: 'keys', color: '#0E7490' },
@@ -35,6 +38,7 @@ export const INSTRUMENTS: readonly InstrumentDef[] = [
   { id: 'pad', label: 'Pad', role: 'synth', color: '#A855F7' },
   { id: 'percusion', label: 'Percusión', role: 'perc', color: '#EA580C' },
   { id: 'piano', label: 'Piano', role: 'keys', color: '#0891B2' },
+  { id: 'rhodes', label: 'Rhodes', role: 'keys', color: '#06B6D4' },
   {
     id: 'secuencia',
     label: 'Secuencia',
@@ -43,19 +47,17 @@ export const INSTRUMENTS: readonly InstrumentDef[] = [
     splitSequence: true,
     hint: 'L: click y guía · R: música',
   },
+  { id: 'sintetizador', label: 'Sintetizador', role: 'synth', color: '#9333EA' },
   { id: 'strings', label: 'Strings', role: 'custom', color: '#7C3AED' },
   { id: 'voz', label: 'Voz', role: 'vox', color: '#DB2777' },
 ];
 
 /**
- * Catálogo anterior (simplificado el 2026-11-17): Guitarra acústica y eléctrica son «Guitarra», Teclado es «Piano»,
- * «Sintetizador / Pad» es «Pad», «Cuerdas» es «Strings» y Voz Alto, Voz principal, Voz Soprano y Voz Tenor son «Voz».
- * Los ids y nombres viejos siguen reconociéndose: las
- * canciones y la memoria de mapeo ya guardadas se migran al cargarse.
+ * Catálogo anterior: Teclado → «Piano», «Sintetizador / Pad» → «Pad», «Cuerdas» → «Strings» y
+ * Voz Alto/principal/Soprano/Tenor → «Voz». Guitarra acústica y eléctrica volvieron a ser instrumentos propios.
+ * Los ids y nombres viejos siguen reconociéndose: las canciones y la memoria de mapeo ya guardadas se migran al cargarse.
  */
 const LEGACY_ID: Readonly<Record<string, string>> = {
-  'guitarra-acustica': 'guitarra',
-  'guitarra-electrica': 'guitarra',
   teclado: 'piano',
   'sintetizador-pad': 'pad',
   cuerdas: 'strings',
@@ -65,8 +67,6 @@ const LEGACY_ID: Readonly<Record<string, string>> = {
   'voz-tenor': 'voz',
 };
 const LEGACY_LABEL: Readonly<Record<string, string>> = {
-  'Guitarra acústica': 'guitarra',
-  'Guitarra eléctrica': 'guitarra',
   Teclado: 'piano',
   'Sintetizador / Pad': 'pad',
   Cuerdas: 'strings',
@@ -213,6 +213,18 @@ export function engineBus(t: TrackLike): 'main' | 'click' | 'guide' {
 
 const VALID_MUSIC_CATEGORY_IDS = new Set(INSTRUMENTS.map((i) => i.id));
 
+/** Convierte un id del catálogo (`guitarra-acustica`) al id camelCase que serializa el motor de ruteo (`guitarraAcustica`). */
+export function instrumentIdToRouteCategory(id: string): string {
+  switch (id) {
+    case 'guitarra-acustica':
+      return 'guitarraAcustica';
+    case 'guitarra-electrica':
+      return 'guitarraElectrica';
+    default:
+      return id;
+  }
+}
+
 /**
  * Categoría de ruteo por instrumento que se envía al motor nativo (`audio/instrument_routing.rs`).
  * «Guitarra 1» y «Guitarra 2» devuelven ambas `'guitarra'`; Click → `'click'`; Guía → `'guia'`.
@@ -221,7 +233,7 @@ export function trackRouteCategory(t: TrackLike): string {
   if (isClickTrack(t)) return 'click';
   if (isGuideTrack(t)) return 'guia';
   const fromName = instrumentIdFromName(t.name);
-  if (fromName && VALID_MUSIC_CATEGORY_IDS.has(fromName)) return fromName;
+  if (fromName && VALID_MUSIC_CATEGORY_IDS.has(fromName)) return instrumentIdToRouteCategory(fromName);
   switch (t.role) {
     case 'bass':
       return 'bajo';

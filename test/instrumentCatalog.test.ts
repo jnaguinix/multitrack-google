@@ -51,18 +51,31 @@ eq(instrumentIdFromName('Bajo'), 'bajo', 'sin número');
 eq(instrumentIdFromName('Click Track'), null, 'nombre antiguo fuera del catálogo');
 eq(instrumentIdFromName('Voz 1'), 'voz', 'etiqueta con espacio y número');
 
-// --- Catálogo simplificado: nombres e ids anteriores se reconocen y se migran
+// --- Catálogo ampliado: Guitarra acústica/eléctrica, Coros, Rhodes y Sintetizador; los demás viejos se migran
 assert(!labels.includes('Teclado') && !labels.includes('Cuerdas') && !labels.includes('Sintetizador / Pad'), 'ya no están Teclado, Cuerdas ni Sintetizador / Pad');
-assert(labels.includes('Guitarra') && labels.includes('Piano') && labels.includes('Pad') && labels.includes('Strings'), 'Guitarra, Piano, Pad y Strings');
-assert(!labels.some((l) => l.startsWith('Guitarra ')), 'una sola Guitarra, sin acústica ni eléctrica');
-eq(canonicalInstrumentId('guitarra-electrica'), 'guitarra', 'id viejo: guitarra eléctrica');
-eq(canonicalInstrumentId('guitarra-acustica'), 'guitarra', 'id viejo: guitarra acústica');
+assert(
+  labels.includes('Guitarra') &&
+    labels.includes('Guitarra acústica') &&
+    labels.includes('Guitarra eléctrica') &&
+    labels.includes('Coros') &&
+    labels.includes('Piano') &&
+    labels.includes('Rhodes') &&
+    labels.includes('Pad') &&
+    labels.includes('Sintetizador') &&
+    labels.includes('Strings'),
+  'catálogo incluye las nuevas opciones conservando Guitarra'
+);
+eq(canonicalInstrumentId('guitarra-electrica'), 'guitarra-electrica', 'guitarra eléctrica es instrumento propio');
+eq(canonicalInstrumentId('guitarra-acustica'), 'guitarra-acustica', 'guitarra acústica es instrumento propio');
+eq(canonicalInstrumentId('rhodes'), 'rhodes', 'rhodes es instrumento propio');
+eq(canonicalInstrumentId('coros'), 'coros', 'coros es instrumento propio');
+eq(canonicalInstrumentId('sintetizador'), 'sintetizador', 'sintetizador es instrumento propio');
 eq(canonicalInstrumentId('teclado'), 'piano', 'id viejo: teclado');
 eq(canonicalInstrumentId('sintetizador-pad'), 'pad', 'id viejo: sintetizador / pad');
 eq(canonicalInstrumentId('cuerdas'), 'strings', 'id viejo: cuerdas');
 eq(getInstrument('teclado')?.label, 'Piano', 'getInstrument resuelve los ids viejos');
-eq(instrumentIdFromName('Guitarra eléctrica 2'), 'guitarra', 'nombre viejo: guitarra eléctrica');
-eq(instrumentIdFromName('Guitarra acústica'), 'guitarra', 'nombre viejo: guitarra acústica');
+eq(instrumentIdFromName('Guitarra eléctrica 2'), 'guitarra-electrica', 'nombre guitarra eléctrica');
+eq(instrumentIdFromName('Guitarra acústica'), 'guitarra-acustica', 'nombre guitarra acústica');
 eq(instrumentIdFromName('Teclado'), 'piano', 'nombre viejo: teclado');
 eq(instrumentIdFromName('Sintetizador / Pad'), 'pad', 'nombre viejo: sintetizador / pad');
 eq(instrumentIdFromName('Cuerdas'), 'strings', 'nombre viejo: cuerdas');
@@ -78,8 +91,8 @@ eq(
     { name: 'Click Track' },
     { name: 'Voz' },
   ]).map((x) => x.name),
-  ['Guitarra 1', 'Guitarra 2', 'Guitarra 3', 'Piano', 'Pad', 'Strings', 'Bajo', 'Click Track', 'Voz'],
-  'las canciones guardadas pasan a los nombres nuevos y se renumeran; lo que no es del catálogo no se toca'
+  ['Guitarra acústica', 'Guitarra eléctrica 1', 'Guitarra eléctrica 2', 'Piano', 'Pad', 'Strings', 'Bajo', 'Click Track', 'Voz'],
+  'las guitarras acústica/eléctrica se conservan; los demás nombres viejos se migran'
 );
 const ya = migrateTrackNames([{ name: 'Guitarra 1' }, { name: 'Guitarra 2' }, { name: 'Piano' }]);
 eq(migrateTrackNames(ya).map((x) => x.name), ['Guitarra 1', 'Guitarra 2', 'Piano'], 'migrar dos veces no cambia nada');
@@ -172,7 +185,7 @@ eq(mem[memoryKey('BASS.WAV')], 'bajo', 'coincide sin distinguir mayúsculas');
 eq(mem[memoryKey('keys.wav')], 'piano', 'un id anterior se guarda ya migrado');
 const viejo = fakeStorage();
 viejo.setItem('omnitracks_track_map_v1', JSON.stringify({ 'pad.wav': 'sintetizador-pad', 'gtr.wav': 'guitarra-electrica' }));
-eq(loadTrackMapMemory(viejo), { 'pad.wav': 'pad', 'gtr.wav': 'guitarra' }, 'la memoria guardada con ids anteriores se carga migrada');
+eq(loadTrackMapMemory(viejo), { 'pad.wav': 'pad', 'gtr.wav': 'guitarra-electrica' }, 'la memoria conserva guitarra-electrica y migra ids retirados');
 assert(!('ignorada.wav' in mem) && !('rara.wav' in mem), 'no recuerda ignoradas ni ids desconocidos');
 assert(mem[memoryKey('Bass 2.wav')] === undefined, 'nunca adivina: un nombre parecido no coincide');
 const bad = fakeStorage();

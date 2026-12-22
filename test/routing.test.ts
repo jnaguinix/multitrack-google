@@ -93,6 +93,11 @@ assert(validateInstrumentRouting(sinClick, 4).some((m) => m.includes('Click')), 
 
 // Clasificación automática de pistas (reutilizando instrumentCatalog.ts)
 assert(trackRouteCategory({ name: 'Guitarra 2', role: 'guitar' }) === 'guitarra', 'Guitarra 2 → guitarra');
+assert(trackRouteCategory({ name: 'Guitarra acústica', role: 'guitar' }) === 'guitarraAcustica', 'Guitarra acústica → guitarraAcustica');
+assert(trackRouteCategory({ name: 'Guitarra eléctrica 1', role: 'guitar' }) === 'guitarraElectrica', 'Guitarra eléctrica 1 → guitarraElectrica');
+assert(trackRouteCategory({ name: 'Rhodes', role: 'keys' }) === 'rhodes', 'Rhodes → rhodes');
+assert(trackRouteCategory({ name: 'Coros 2', role: 'vox' }) === 'coros', 'Coros 2 → coros');
+assert(trackRouteCategory({ name: 'Sintetizador', role: 'synth' }) === 'sintetizador', 'Sintetizador → sintetizador');
 assert(trackRouteCategory({ name: 'Teclado', role: 'keys' }) === 'piano', 'Teclado (legado) → piano');
 assert(trackRouteCategory({ name: 'Click Track', role: 'custom' }) === 'click', 'Click Track → click');
 assert(trackRouteCategory({ name: 'Guía', role: 'guide' }) === 'guia', 'Guía → guia');
