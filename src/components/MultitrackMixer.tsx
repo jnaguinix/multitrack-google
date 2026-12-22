@@ -7,6 +7,7 @@ import {
   TransportState,
 } from '../types/project';
 import { useLiveMeters } from '../audio/liveMeters';
+import { nativeAudioEngine } from '../audio/nativeAudioEngine';
 import { isClickTrack, isGuideTrack, sortInstrumentTracks } from '../utils/instrumentCatalog';
 import { groupToggleTargets } from '../utils/trackGroups';
 import { hasAnyMonitorSend } from '../utils/trackMonitorMode';
@@ -14,7 +15,6 @@ import { computeMixerLevels, padLevels, trackLevels } from '../utils/mixerLevels
 import { DEFAULT_PAD_GAIN, isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex } from '../utils/padSong';
 import { SongMapStrip } from './SongMapStrip';
 import {
-  computeSongLevelAdjustment,
   formatPlainDb,
   formatWindowBadge,
   linearToDb,
@@ -434,10 +434,10 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
   onOpenOutputLevel,
 }) => {
   const padOnly = isPadOnlySong(project);
-  const outputAdj =
-    outputLevelSettings && !padOnly
-      ? computeSongLevelAdjustment(project, outputLevelSettings)
-      : null;
+  const effectiveAutoDb =
+    outputLevelSettings?.enabled && !padOnly
+      ? nativeAudioEngine.getEffectiveAutoLevelDb(project, outputLevelSettings)
+      : 0;
   const padEnabled = project.padEnabled !== false;
   const padGain = project.padGain ?? DEFAULT_PAD_GAIN;
   const anySolo = project.tracks.some((t) => t.soloed);
@@ -508,8 +508,8 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
                 <Gauge size={14} aria-hidden="true" />
                 <span>
                   {formatWindowBadge(outputLevelSettings)}
-                  {outputAdj && (outputAdj.status === 'boost' || outputAdj.status === 'cut')
-                    ? ` · ${formatPlainDb(outputAdj.autoGainDb, { signed: true })}`
+                  {outputLevelSettings.enabled && !padOnly && Math.abs(effectiveAutoDb) >= 0.05
+                    ? ` · ${formatPlainDb(effectiveAutoDb, { signed: true })}`
                     : ''}
                 </span>
               </button>
@@ -704,7 +704,7 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
             <MainAutoBadge
               live={live}
               enabled={Boolean(outputLevelSettings?.enabled && !padOnly)}
-              staticDb={outputAdj?.autoGainDb ?? 0}
+              staticDb={effectiveAutoDb}
             />
 
             <StudioFader
