@@ -114,6 +114,8 @@ pub struct PlaybackEngine {
     pub monitor_gain: Arc<AtomicU32>,
     /// Ganancia automática de la «Ventana de salida» (0..=+36 dB, separada de los faders manuales).
     pub auto_level_gain: Arc<AtomicU32>,
+    /// Factor actual del nivelador suave en vivo (lo actualiza el callback para mostrarlo en Main).
+    pub live_level_gain: Arc<AtomicU32>,
     /// Techo suave configurable solo para las salidas de música (sin tocar Click, Guía ni Monitor).
     pub music_ceiling: Arc<MusicCeilingSlot>,
     pub pitch_semitones: Arc<AtomicI32>,
@@ -166,6 +168,7 @@ impl PlaybackEngine {
             cue_master_gain: Arc::new(AtomicU32::new(0.708f32.to_bits())),
             monitor_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             auto_level_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            live_level_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             music_ceiling: Arc::new(MusicCeilingSlot::new()),
             pitch_semitones: Arc::new(AtomicI32::new(0)),
             pad: Arc::new(PadControl::new()),
@@ -1275,6 +1278,7 @@ impl PlaybackEngine {
             cue_master_gain: Arc::clone(&self.cue_master_gain),
             monitor_gain: Arc::clone(&self.monitor_gain),
             auto_level_gain: Arc::clone(&self.auto_level_gain),
+            live_level_gain: Arc::clone(&self.live_level_gain),
             music_ceiling: Arc::clone(&self.music_ceiling),
             pitch_semitones: Arc::clone(&self.pitch_semitones),
             pad: Arc::clone(&self.pad),

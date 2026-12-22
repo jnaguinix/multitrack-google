@@ -303,6 +303,7 @@ pub struct PlaybackStateSnapshot {
     pub quantize_mode: String,
     pub master_gain: f32,
     pub auto_level_gain: f32,
+    pub live_level_gain: f32,
     pub cue_master_gain: f32,
     /// Volumen general de las pistas marcadas «Aur.» en los auriculares.
     #[serde(default)]

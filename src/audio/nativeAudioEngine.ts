@@ -59,6 +59,7 @@ export interface NativePlaybackSnapshot {
   cueMasterGain?: number;
   monitorGain?: number;
   autoLevelGain?: number;
+  liveLevelGain?: number;
   /** Lo que el motor tiene realmente en cada pista: la interfaz lo compara con lo que muestra y corrige diferencias. */
   trackControls?: EngineTrackControl[];
   /** Milisegundos que lleva el motor en buffering (0 si no está en buffering). */
@@ -111,6 +112,7 @@ export class NativeAudioEngine {
   private onDeviceDisconnectedCallback: ((disconnected: boolean) => void) | null = null;
 
   private lastDurationSec: number = 0;
+  private lastTotalAutoGain: number = 1.0;
   private meterBallistics = new MeterBallistics();
   private wasPlayingBeforeEnd: boolean = false;
   private deviceDisconnectedAlerted: boolean = false;
@@ -306,6 +308,15 @@ export class NativeAudioEngine {
 
   private applySnapshot(pb: NativePlaybackSnapshot): void {
     this.meterBallistics.update(pb.meters, meterNow());
+    const ag =
+      typeof pb.autoLevelGain === 'number' && Number.isFinite(pb.autoLevelGain) && pb.autoLevelGain > 0
+        ? pb.autoLevelGain
+        : 1.0;
+    const lg =
+      typeof pb.liveLevelGain === 'number' && Number.isFinite(pb.liveLevelGain) && pb.liveLevelGain > 0
+        ? pb.liveLevelGain
+        : 1.0;
+    this.lastTotalAutoGain = ag * lg;
     // Red de seguridad: si el motor tiene algo distinto de lo que muestra la interfaz (una orden perdida o
     // aplicada al revés), se corrige y queda anotado en la caja negra.
     if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
@@ -836,7 +847,8 @@ export class NativeAudioEngine {
         ? ['__pad__']
         : this.currentProject.tracks.map((t) => t.id)
       : [];
-    return this.meterBallistics.snapshot(ids, meterNow(), isPlaying);
+    const snap = this.meterBallistics.snapshot(ids, meterNow(), isPlaying);
+    return { ...snap, autoLevelGain: this.lastTotalAutoGain };
   }
 
   public isProjectPcmReady(song: SongProject): boolean {
