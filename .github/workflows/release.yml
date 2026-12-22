@@ -53,6 +53,28 @@ jobs:
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Preparar ASIO SDK y ruta raíz de headers
+        run: |
+          # Steinberg actualizó el ASIO SDK para usar #include "host/..." y "common/..." relativos a la raíz;
+          # asio-sys 0.4.0 solo añade host, common y host/pc, así que pasamos la raíz vía CL y BINDGEN_EXTRA_CLANG_ARGS.
+          $asioDir = Join-Path $env:RUNNER_TEMP 'asio_sdk'
+          $asioZip = Join-Path $env:RUNNER_TEMP 'asio_sdk.zip'
+          $asioExt = Join-Path $env:RUNNER_TEMP 'asio_sdk_ext'
+          Remove-Item -Recurse -Force $asioDir, $asioZip, $asioExt -ErrorAction SilentlyContinue
+          Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $asioZip
+          Expand-Archive -Path $asioZip -DestinationPath $asioExt -Force
+          $hdr = Get-ChildItem -LiteralPath $asioExt -Recurse -Filter 'asiodrivers.h' | Select-Object -First 1
+          if (-not $hdr) {
+            throw 'No se encontró host/asiodrivers.h dentro del ASIO SDK descargado.'
+          }
+          $root = $hdr.Directory.Parent.FullName
+          Move-Item -LiteralPath $root -Destination $asioDir
+          $asioUnix = $asioDir -replace '\\', '/'
+          "CPAL_ASIO_DIR=$asioDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CL=/I$asioUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BINDGEN_EXTRA_CLANG_ARGS=-I$asioUnix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "ASIO SDK listo en $asioDir"
+
       - name: Instalar dependencias de frontend y Tauri CLI
         run: |
           npm.cmd install --legacy-peer-deps --no-package-lock
