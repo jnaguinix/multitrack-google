@@ -10,6 +10,7 @@
  * El ajuste se suma aparte del fader manual Master de cada canción para que no peleen entre sí.
  */
 import type { SongProject } from '../types/project';
+import { isClickTrack, isGuideTrack } from './instrumentCatalog';
 
 /** Límite máximo de ganancia lineal del motor nativo para faders manuales (`MAX_GAIN` en Rust, ≈ +12 dB). */
 export const ENGINE_MAX_GAIN = 4.0;
@@ -121,6 +122,11 @@ const finite = (v: number | null | undefined): v is number => typeof v === 'numb
 export function dbToLinear(db: number): number {
   if (!Number.isFinite(db)) return 1;
   return Math.pow(10, db / 20);
+}
+
+export function linearToDb(gain: number): number {
+  if (!Number.isFinite(gain) || gain <= 0) return -Infinity;
+  return 20 * Math.log10(gain);
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -287,4 +293,96 @@ export function effectiveMasterGain(
   if (!settings.enabled) return manual;
   const { autoGainLinear } = computeSongLevelAdjustment(song, settings);
   return manual * autoGainLinear;
+}
+
+export interface MixLiftSuggestion {
+  /** dB que se subirán por igual en todas las pistas activas de música (sin pasar ningún fader de 0 dB). */
+  liftDb: number;
+  /** Nivel en dB del fader de música más alto antes de subir. */
+  maxActiveDb: number;
+  /** dB que aún compensará el ajuste automático después de subir la mezcla (0 si queda cubierta). */
+  remainingAutoDb: number;
+}
+
+function isLiftableMusicTrack(t: SongProject['tracks'][number]): boolean {
+  return !isClickTrack(t) && !isGuideTrack(t) && !t.monitorOnly && !t.muted && finite(t.gain) && t.gain > 0;
+}
+
+/**
+ * Detecta si una canción necesita subir volumen principalmente porque sus **faders** están bajos
+ * (no porque el archivo original venga suave). Sugiere subir todos los faders activos por igual
+ * hasta que el más alto llegue a `0,0 dB`, preservando el balance exacto y evitando un `+30 dB` oculto.
+ */
+export function suggestMixLift(
+  song: Pick<SongProject, 'tracks' | 'loudness'> | null | undefined,
+  settings: OutputLevelSettings
+): MixLiftSuggestion | null {
+  if (!song || !settings.enabled) return null;
+  const adj = computeSongLevelAdjustment(song, settings);
+  if (adj.status !== 'boost' || adj.autoGainDb < 2.0) return null;
+
+  const active = song.tracks.filter(isLiftableMusicTrack);
+  if (active.length === 0) return null;
+
+  const maxActiveGain = Math.max(...active.map((t) => t.gain));
+  const maxActiveDb = linearToDb(maxActiveGain);
+  if (!Number.isFinite(maxActiveDb) || maxActiveDb >= -2.0) return null;
+
+  const faderHeadroomDb = Math.max(0, -maxActiveDb);
+  const rawLift = Math.min(adj.autoGainDb, faderHeadroomDb);
+  if (rawLift < 2.0) return null;
+
+  const liftDb = Math.round(rawLift * 10) / 10;
+  return {
+    liftDb,
+    maxActiveDb,
+    remainingAutoDb: Math.max(0, adj.autoGainDb - liftDb),
+  };
+}
+
+/**
+ * Sube proporcionalmente todas las pistas activas de música en `liftDb` (tope `0,0 dB`),
+ * sin tocar Click, Guía, pistas en `Int.` ni pistas silenciadas.
+ * Además desplaza la medida en caché en el mismo monto para que `autoLevelGain` baje al instante
+ * (evita un salto brusco de volumen mientras Rust confirma el cálculo exacto en segundo plano).
+ */
+export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
+  if (!Number.isFinite(liftDb) || liftDb <= 0) return song;
+  const active = song.tracks.filter(isLiftableMusicTrack);
+  if (active.length === 0) return song;
+
+  const maxActiveGain = Math.max(...active.map((t) => t.gain));
+  const maxSafeLiftDb = Math.max(0, -linearToDb(maxActiveGain));
+  const appliedDb = Math.min(liftDb, maxSafeLiftDb);
+  if (appliedDb < 0.05) return song;
+
+  const factor = dbToLinear(appliedDb);
+  const tracks = song.tracks.map((t) => {
+    if (!isLiftableMusicTrack(t)) return t;
+    return {
+      ...t,
+      gain: Number(clamp(t.gain * factor, 0, 1.0).toFixed(4)),
+    };
+  });
+
+  const loudness = song.loudness
+    ? {
+        ...song.loudness,
+        integratedLufs: finite(song.loudness.integratedLufs)
+          ? song.loudness.integratedLufs + appliedDb
+          : song.loudness.integratedLufs,
+        truePeakDbtp: finite(song.loudness.truePeakDbtp)
+          ? song.loudness.truePeakDbtp + appliedDb
+          : song.loudness.truePeakDbtp,
+        samplePeakDbfs: finite(song.loudness.samplePeakDbfs)
+          ? song.loudness.samplePeakDbfs + appliedDb
+          : song.loudness.samplePeakDbfs,
+      }
+    : undefined;
+
+  return {
+    ...song,
+    tracks,
+    ...(loudness ? { loudness } : {}),
+  };
 }

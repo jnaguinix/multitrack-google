@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
   OUTPUT_LEVEL_PRESETS,
+  applyMixLiftDb,
   computeSongLevelAdjustment,
+  dbToLinear,
   effectiveMasterGain,
   formatPlainDb,
   formatWindowBadge,
   matchOutputLevelPreset,
   sanitizeOutputLevelSettings,
+  suggestMixLift,
   type OutputLevelSettings,
 } from '../src/utils/outputLevelPolicy';
+import type { SongProject } from '../src/types/project';
 
 const active: OutputLevelSettings = {
   enabled: true,
@@ -157,4 +161,70 @@ assertNoJargon(formatWindowBadge(active));
   assertNoJargon(strong.summary);
 }
 
-console.log('outputLevelPolicy: OK (11 casos)');
+// 12. Sugerencia y subida proporcional de mezcla cuando los faders están bajos
+{
+  const makeSong = (gains: { piano: number; bass: number; muted: number; click: number; guide: number; intTrack: number }) =>
+    ({
+      id: 's1',
+      title: 'Dios Ha Sido Bueno',
+      tracks: [
+        { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: gains.piano, pan: 0, muted: false, soloed: false },
+        { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: gains.bass, pan: 0, muted: false, soloed: false },
+        { id: 't3', name: 'Voz', role: 'vocals', bus: 'main', gain: gains.muted, pan: 0, muted: true, soloed: false },
+        { id: 't4', name: 'Click', role: 'click', bus: 'cue', gain: gains.click, pan: 0, muted: false, soloed: false },
+        { id: 't5', name: 'Guía', role: 'guide', bus: 'cue', gain: gains.guide, pan: 0, muted: false, soloed: false },
+        { id: 't6', name: 'Guitarra', role: 'guitar', bus: 'main', gain: gains.intTrack, pan: 0, muted: false, soloed: false, monitorOnly: true },
+      ],
+      loudness: {
+        integratedLufs: -49.75,
+        truePeakDbtp: -35.66,
+        loudnessRangeLu: 6,
+        samplePeakDbfs: -35.66,
+        durationSec: 240,
+        tracksMeasured: 2,
+        signature: 'sig-1',
+        referenceVersion: 2,
+        analyzedAt: 1,
+      },
+    }) as unknown as SongProject;
+
+  const normalPreset = { enabled: true, ...OUTPUT_LEVEL_PRESETS[1] };
+  const lowMix = makeSong({
+    piano: dbToLinear(-24),
+    bass: dbToLinear(-27),
+    muted: 0.5,
+    click: 0.8,
+    guide: 0.7,
+    intTrack: 0.6,
+  });
+  const suggestion = suggestMixLift(lowMix, normalPreset);
+  assert.ok(suggestion, 'debe sugerir subir mezcla cuando los faders están en −24/−27 dB');
+  assert.ok(Math.abs(suggestion.liftDb - 24.0) < 0.2, `esperaba ~+24 dB, obtuve ${suggestion.liftDb}`);
+
+  const lifted = applyMixLiftDb(lowMix, suggestion.liftDb);
+  // Piano (más alto) llega a 0 dB; Bajo conserva la diferencia exacta de 3 dB.
+  assert.ok(Math.abs(lifted.tracks[0].gain - 1.0) < 0.01, `Piano esperaba ~1.0, obtuve ${lifted.tracks[0].gain}`);
+  assert.ok(Math.abs(lifted.tracks[1].gain / lifted.tracks[0].gain - dbToLinear(-3)) < 0.01, 'balance exacto conservado');
+  // Muted, Click, Guía e Int. intactos.
+  assert.equal(lifted.tracks[2].gain, 0.5);
+  assert.equal(lifted.tracks[3].gain, 0.8);
+  assert.equal(lifted.tracks[4].gain, 0.7);
+  assert.equal(lifted.tracks[5].gain, 0.6);
+  // Medida optimista desplazada (+24 dB) para evitar salto de volumen; signature intacta para reconfirmación Rust.
+  assert.ok(Math.abs(lifted.loudness!.integratedLufs! - (-49.75 + suggestion.liftDb)) < 0.05);
+  assert.equal(lifted.loudness!.signature, 'sig-1');
+  // Tras subir los faders a 0 dB, ya no sugiere subir mezcla.
+  assert.equal(suggestMixLift(lifted, normalPreset), null);
+  // Si ya están cerca de 0 dB desde el principio (stems suaves de origen), NO sugiere tocar faders.
+  const quietRawStems = makeSong({
+    piano: 1.0,
+    bass: 0.7,
+    muted: 0.5,
+    click: 0.8,
+    guide: 0.7,
+    intTrack: 0.6,
+  });
+  assert.equal(suggestMixLift(quietRawStems, normalPreset), null);
+}
+
+console.log('outputLevelPolicy: OK (12 casos)');
