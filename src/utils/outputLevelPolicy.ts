@@ -11,12 +11,14 @@
  */
 import type { SongProject } from '../types/project';
 
-/** Límite máximo de ganancia lineal del motor nativo (`MAX_GAIN` en Rust, ≈ +12 dB). */
+/** Límite máximo de ganancia lineal del motor nativo para faders manuales (`MAX_GAIN` en Rust, ≈ +12 dB). */
 export const ENGINE_MAX_GAIN = 4.0;
+/** Límite máximo de ganancia lineal del ajuste automático de salida (`MAX_AUTO_LEVEL_GAIN` en Rust, ≈ +36 dB). */
+export const MAX_AUTO_LEVEL_GAIN = 64.0;
 
 export const FLOOR_DB_OPTIONS = [-24, -20, -18, -16, -14] as const;
 export const CEILING_DB_OPTIONS = [-12, -9, -6, -3, -1] as const;
-export const MAX_BOOST_DB_OPTIONS = [6, 9, 12] as const;
+export const MAX_BOOST_DB_OPTIONS = [6, 9, 12, 18, 24, 36] as const;
 
 export interface OutputLevelSettings {
   /** Si está encendido, se aplica el ajuste por canción y el techo suave en las salidas de música. */
@@ -33,7 +35,7 @@ export const DEFAULT_OUTPUT_LEVEL_SETTINGS: OutputLevelSettings = {
   enabled: false,
   floorDb: -16,
   ceilingDb: -3,
-  maxBoostDb: 9,
+  maxBoostDb: 36,
 };
 
 export type OutputLevelPresetId = 'soft' | 'normal' | 'strong';
@@ -55,7 +57,7 @@ export const OUTPUT_LEVEL_PRESETS: readonly OutputLevelPreset[] = [
     hint: 'Más margen para consolas sensibles',
     floorDb: -20,
     ceilingDb: -6,
-    maxBoostDb: 9,
+    maxBoostDb: 36,
   },
   {
     id: 'normal',
@@ -64,7 +66,7 @@ export const OUTPUT_LEVEL_PRESETS: readonly OutputLevelPreset[] = [
     recommended: true,
     floorDb: -16,
     ceilingDb: -3,
-    maxBoostDb: 9,
+    maxBoostDb: 36,
   },
   {
     id: 'strong',
@@ -72,7 +74,7 @@ export const OUTPUT_LEVEL_PRESETS: readonly OutputLevelPreset[] = [
     hint: 'Más presencia y volumen',
     floorDb: -14,
     ceilingDb: -1,
-    maxBoostDb: 9,
+    maxBoostDb: 36,
   },
 ];
 
@@ -131,7 +133,7 @@ export function sanitizeOutputLevelSettings(raw?: Partial<OutputLevelSettings> |
   const rawFloor = finite(raw?.floorDb) ? clamp(raw!.floorDb, -36, -6) : DEFAULT_OUTPUT_LEVEL_SETTINGS.floorDb;
   // Dejar al menos 3 dB de margen entre piso y techo.
   const floorDb = Math.min(rawFloor, ceilingDb - 3);
-  const maxBoostDb = finite(raw?.maxBoostDb) ? clamp(raw!.maxBoostDb, 0, 12) : DEFAULT_OUTPUT_LEVEL_SETTINGS.maxBoostDb;
+  const maxBoostDb = finite(raw?.maxBoostDb) ? clamp(raw!.maxBoostDb, 0, 36) : DEFAULT_OUTPUT_LEVEL_SETTINGS.maxBoostDb;
   return {
     enabled: Boolean(raw?.enabled),
     floorDb,
@@ -240,7 +242,9 @@ export function computeSongLevelAdjustment(
       if (limitedByCeiling) {
         summary = 'Cerca del límite: se sube solo esto para no distorsionar.';
       } else if (limitedByMaxBoost) {
-        summary = 'Tope seguro: no se sube más para evitar ruido.';
+        summary = 'Se alcanzó la subida máxima configurada.';
+      } else if (applied > 12) {
+        summary = 'Subida alta para igualar el volumen; puede notarse ruido de fondo.';
       } else {
         summary = 'Se sube para que suene parejo al resto.';
       }
@@ -252,7 +256,7 @@ export function computeSongLevelAdjustment(
   }
 
   if (Math.abs(autoGainDb) < 0.05) autoGainDb = 0;
-  const autoGainLinear = clamp(dbToLinear(autoGainDb), 0.01, ENGINE_MAX_GAIN);
+  const autoGainLinear = clamp(dbToLinear(autoGainDb), 0.01, MAX_AUTO_LEVEL_GAIN);
   const resultDb = measuredDb + autoGainDb;
   const resultPeakDb = measuredPeakDb !== null ? measuredPeakDb + autoGainDb : null;
 
@@ -273,14 +277,14 @@ export function computeSongLevelAdjustment(
 
 /**
  * Ganancia maestra final que recibe el motor: el fader manual Master de la canción × la corrección automática.
- * Respeta el tope del motor (`ENGINE_MAX_GAIN`) para evitar desbordes.
+ * En el motor nativo ambos viajan por separado (`masterGain` y `autoLevelGain`).
  */
 export function effectiveMasterGain(
   song: Pick<SongProject, 'masterGain' | 'loudness'> | null | undefined,
   settings: OutputLevelSettings
 ): number {
-  const manual = finite(song?.masterGain) && song!.masterGain! >= 0 ? song!.masterGain! : 1.0;
-  if (!settings.enabled) return clamp(manual, 0, ENGINE_MAX_GAIN);
+  const manual = clamp(finite(song?.masterGain) && song!.masterGain! >= 0 ? song!.masterGain! : 1.0, 0, ENGINE_MAX_GAIN);
+  if (!settings.enabled) return manual;
   const { autoGainLinear } = computeSongLevelAdjustment(song, settings);
-  return clamp(manual * autoGainLinear, 0, ENGINE_MAX_GAIN);
+  return manual * autoGainLinear;
 }

@@ -3842,3 +3842,44 @@
         let ok = collect_cached_tracks(&dir, "h02_estado", SR_PRUEBA, &ids);
         assert_eq!(ok.iter().map(|m| m.track_id.as_str()).collect::<Vec<_>>(), vec!["uno"], "un PCM truncado no está en la caché");
     }
+
+    #[test]
+    fn test_auto_level_gain_supera_max_gain_y_respeta_techo() {
+        // Pista muy bajita (0.01 ≈ −40 dB): con auto_level_gain = 32.0 (~+30 dB, > MAX_GAIN = 4.0)
+        // debe subir a ~0.226 (con ley de paneo -3 dB en centro) sin quedarse frenada en 4.0.
+        let engine = engine_con_pistas(&[("stem-01", 0.01)], 16_384);
+        engine.set_master_gains(Some(1.0), Some(1.0));
+        engine.set_auto_level_gain(32.0);
+        assert!((f32::from_bits(engine.auto_level_gain.load(Ordering::Relaxed)) - 32.0).abs() < 1e-4);
+        engine.music_ceiling.apply(&crate::audio::output_ceiling::OutputLevelSettings {
+            enabled: true,
+            floor_db: -16.0,
+            ceiling_db: -3.0,
+            max_boost_db: 36.0,
+        });
+        let ceiling_lin = crate::audio::output_ceiling::db_to_linear(-3.0);
+        let mut buf = vec![0.0f32; 512 * 2];
+        // Varios bloques para completar el fade-in y el suavizado de ganancia.
+        for _ in 0..10 {
+            engine.simulate_callback_block(&mut buf, 2);
+        }
+        let peak_quiet = buf.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        assert!(peak_quiet > 0.1, "la pista bajita subió por encima de MAX_GAIN (pico {peak_quiet})");
+        assert!(peak_quiet <= ceiling_lin + 1e-3, "el techo suave limitó la música (pico {peak_quiet} <= {ceiling_lin})");
+
+        // Pista fuerte con auto_level_gain alto: el techo suave (−3 dB) impide que pase del límite.
+        let engine_hot = engine_con_pistas(&[("stem-01", 0.25)], 16_384);
+        engine_hot.set_master_gains(Some(1.0), Some(1.0));
+        engine_hot.set_auto_level_gain(32.0);
+        engine_hot.music_ceiling.apply(&crate::audio::output_ceiling::OutputLevelSettings {
+            enabled: true,
+            floor_db: -16.0,
+            ceiling_db: -3.0,
+            max_boost_db: 36.0,
+        });
+        for _ in 0..10 {
+            engine_hot.simulate_callback_block(&mut buf, 2);
+        }
+        let peak_hot = buf.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        assert!(peak_hot <= ceiling_lin + 1e-3, "el techo suave contuvo el pico fuerte ({peak_hot} <= {ceiling_lin})");
+    }

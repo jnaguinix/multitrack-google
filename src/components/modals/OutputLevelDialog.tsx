@@ -155,8 +155,8 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
         </div>
 
         {/* Vista previa en lenguaje humano */}
-        <div className="lt-facts">
-          <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="space-y-2 rounded-lg border border-[var(--lt-line)] bg-[var(--lt-track)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--lt-text)]">
               Qué pasará con tu Setlist ({rows.length})
             </span>
@@ -181,42 +181,70 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
           {rows.length === 0 ? (
             <p className="text-xs text-[var(--lt-mut)]">Añade canciones al Setlist para ver cómo quedará cada una.</p>
           ) : (
-            <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+            <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
               {rows.map(({ song, padOnly, adj }) => {
-                const detail = padOnly
+                const rangeText =
+                  !padOnly && adj.measuredDb !== null && adj.resultDb !== null
+                    ? `de ${formatPlainDb(adj.measuredDb)} → queda en ${formatPlainDb(adj.resultDb)}`
+                    : null;
+                const shortfall =
+                  !padOnly && adj.limitedByMaxBoost && adj.resultDb !== null
+                    ? Math.max(0, settings.floorDb - adj.resultDb)
+                    : 0;
+                const note = padOnly
                   ? 'Solo se protege del máximo'
-                  : adj.status === 'boost' && adj.limitedByCeiling
-                    ? 'Tope seguro para no distorsionar'
-                    : adj.status === 'boost' && adj.limitedByMaxBoost
-                      ? 'Límite seguro de subida'
-                      : adj.status === 'limited'
-                        ? 'Cerca del límite para no distorsionar'
-                        : adj.status === 'cut'
-                          ? 'Se baja para proteger tu consola'
-                          : null;
+                  : adj.status === 'boost' && adj.limitedByMaxBoost && shortfall >= 0.1
+                    ? `Tope en ${formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })} · faltan ${formatPlainDb(shortfall, { signed: true })} para llegar al piso`
+                    : adj.status === 'boost' && adj.limitedByCeiling
+                      ? 'Se ajusta al máximo seguro sin distorsionar'
+                      : adj.status === 'boost' && adj.autoGainDb > 12
+                        ? 'Subida alta: puede notarse ruido de fondo de las grabaciones'
+                        : adj.status === 'limited'
+                          ? 'Cerca del límite para no distorsionar'
+                          : adj.status === 'cut'
+                            ? 'Se baja para proteger tu consola'
+                            : null;
+                const noteIsWarn =
+                  !padOnly &&
+                  ((adj.status === 'boost' && (adj.autoGainDb > 12 || adj.limitedByMaxBoost)) ||
+                    adj.status === 'cut' ||
+                    adj.status === 'limited');
                 return (
                   <div
                     key={song.id}
                     title={adj.summary}
-                    className="flex items-center justify-between gap-3 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-2.5 py-2 text-xs"
+                    className="flex flex-col gap-0.5 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-3 py-2 text-xs"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-[var(--lt-text)]">{song.title}</div>
-                      {detail && <div className="truncate text-xs text-[var(--lt-mut)]">{detail}</div>}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="truncate font-medium text-[var(--lt-text)]">{song.title}</span>
+                      <span
+                        className={`shrink-0 font-semibold tabular-nums ${
+                          padOnly || adj.status === 'unmeasured' || adj.status === 'off'
+                            ? 'text-[var(--lt-mut)]'
+                            : adj.status === 'boost'
+                              ? 'text-[var(--lt-accent)]'
+                              : adj.status === 'cut' || adj.status === 'limited'
+                                ? 'text-[var(--lt-solo)]'
+                                : 'text-[var(--lt-text)]'
+                        }`}
+                      >
+                        {padOnly ? 'Pad · protegido' : adj.label}
+                      </span>
                     </div>
-                    <span
-                      className={`shrink-0 font-semibold tabular-nums ${
-                        padOnly || adj.status === 'unmeasured' || adj.status === 'off'
-                          ? 'text-[var(--lt-mut)]'
-                          : adj.status === 'boost'
-                            ? 'text-[var(--lt-accent)]'
-                            : adj.status === 'cut' || adj.status === 'limited'
-                              ? 'text-[var(--lt-solo)]'
-                              : 'text-[var(--lt-text)]'
-                      }`}
-                    >
-                      {padOnly ? 'Pad · protegido' : adj.label}
-                    </span>
+                    {(rangeText || note) && (
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs">
+                        {rangeText ? (
+                          <span className="font-mono tabular-nums text-[var(--lt-mut)]">{rangeText}</span>
+                        ) : (
+                          <span />
+                        )}
+                        {note && (
+                          <span className={noteIsWarn ? 'text-[var(--lt-solo)]' : 'text-[var(--lt-mut)]'}>
+                            {note}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -308,7 +336,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                   ))}
                 </div>
                 <p className="mt-1 text-xs text-[var(--lt-mut)]">
-                  Evita subir ruido de fondo si una canción es muy bajita.
+                  Por defecto permite hasta +36 dB para levantar pistas muy bajitas (siempre protegidas por el techo). Bájalo si no quieres oír ruido de fondo.
                 </p>
               </div>
             </div>
