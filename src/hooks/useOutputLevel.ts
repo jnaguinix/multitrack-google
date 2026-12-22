@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SongProject } from '../types/project';
 import { nativeAudioEngine } from '../audio/nativeAudioEngine';
+import { projectSaves } from '../storage/projectSaves';
 import { logAsyncError } from '../utils/asyncErrors';
+import { isPadOnlySong } from '../utils/padSong';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
   sanitizeOutputLevelSettings,
@@ -28,16 +30,31 @@ function loadFallbackSettings(): OutputLevelSettings {
   }
 }
 
+/** Huella compacta de los controles de mezcla que afectan el volumen final de la sala. */
+function projectMixKey(project: SongProject | null): string {
+  if (!project || isPadOnlySong(project)) return '';
+  return project.tracks
+    .map((t) => {
+      const g = Number.isFinite(t.gain) ? t.gain.toFixed(3) : '1.000';
+      const p = Number.isFinite(t.pan) ? t.pan.toFixed(2) : '0.00';
+      return `${t.id}:${g}:${p}:${t.muted ? 1 : 0}:${t.monitorOnly ? 1 : 0}:${t.splitSequence ? 1 : 0}:${t.bus}`;
+    })
+    .join('|');
+}
+
 /**
- * Carga y persiste la «Ventana de salida» (piso y techo para música) y la mantiene
- * sincronizada con `nativeAudioEngine` para que el ajuste fijo por canción y el techo
- * suave en tiempo real se apliquen de inmediato.
+ * Carga y persiste la «Ventana de salida» (piso y techo para música), mantiene
+ * sincronizado `nativeAudioEngine`, y dispara el recálculo de sonoridad en segundo
+ * plano cuando cambian los faders, paneos o mutes de la mezcla (siempre en pausa).
  */
-export function useOutputLevel(currentProject: SongProject | null) {
+export function useOutputLevel(currentProject: SongProject | null, isPlaying = false) {
   const [settings, setSettings] = useState<OutputLevelSettings>(() =>
     typeof window === 'undefined' ? DEFAULT_OUTPUT_LEVEL_SETTINGS : loadFallbackSettings()
   );
   const [loaded, setLoaded] = useState(false);
+  const [isRecalculating, setIsRecalculating] = useState(false);
+  const lastMixByProjectRef = useRef<Map<string, string>>(new Map());
+  const recalcTimerRef = useRef<number | null>(null);
 
   // Carga inicial desde el motor nativo (fuente de verdad en escritorio).
   useEffect(() => {
@@ -82,8 +99,55 @@ export function useOutputLevel(currentProject: SongProject | null) {
   useEffect(() => {
     if (!currentId || !currentLoudness) return;
     nativeAudioEngine.notifyLoudnessUpdated(currentId, currentLoudness);
+    setIsRecalculating(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId, currentSignature, currentAnalyzedAt]);
+
+  // Recalcula la canción actual o todo el Setlist tras volcar los guardados pendientes a disco.
+  const recalculate = useCallback(async (projectId?: string) => {
+    const invoke = getInvoke();
+    if (!invoke) return;
+    setIsRecalculating(true);
+    try {
+      if (projectId) await projectSaves.flush(projectId);
+      else await projectSaves.flushAll();
+      const queued = await invoke<number>('audio_analyze_loudness', projectId ? { projectId } : {});
+      if (!queued) setIsRecalculating(false);
+      else {
+        // Respaldo de seguridad por si no llega evento (p. ej. canción ya al día).
+        if (recalcTimerRef.current !== null) window.clearTimeout(recalcTimerRef.current);
+        recalcTimerRef.current = window.setTimeout(() => setIsRecalculating(false), 6000);
+      }
+    } catch (err) {
+      setIsRecalculating(false);
+      logAsyncError('recalcular el volumen de la mezcla')(err);
+    }
+  }, []);
+
+  // Detecta cambios de faders/paneo/mute/Int. en la canción actual y re-analiza en pausa (~1 s después).
+  const mixKey = useMemo(() => projectMixKey(currentProject), [currentProject]);
+  useEffect(() => {
+    if (!currentId || !mixKey) return;
+    const prev = lastMixByProjectRef.current.get(currentId);
+    if (prev === undefined) {
+      lastMixByProjectRef.current.set(currentId, mixKey);
+      return;
+    }
+    if (prev === mixKey) return;
+    lastMixByProjectRef.current.set(currentId, mixKey);
+    if (isPlaying) return;
+    const timer = window.setTimeout(() => {
+      void recalculate(currentId);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [currentId, mixKey, isPlaying, recalculate]);
+
+  useEffect(
+    () => () => {
+      if (recalcTimerRef.current !== null) window.clearTimeout(recalcTimerRef.current);
+    },
+    []
+  );
 
   const updateOutputLevel = useCallback(async (next: OutputLevelSettings) => {
     const clean = sanitizeOutputLevelSettings(next);
@@ -106,6 +170,8 @@ export function useOutputLevel(currentProject: SongProject | null) {
   return {
     outputLevelSettings: settings,
     outputLevelLoaded: loaded,
+    isRecalculating,
+    recalculateSetlist: () => recalculate(),
     updateOutputLevel,
   };
 }

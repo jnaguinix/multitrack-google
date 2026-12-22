@@ -25,8 +25,8 @@ use crate::audio::cache::{get_track_pcm_path, read_track_metadata};
 use crate::audio::playback::{apply_pan, pan_law, TrackBus};
 use crate::library::{self, LibrarySong};
 
-/// Versión del método de medida. Si cambia (qué pistas entran, cómo se suman), los resultados guardados se rehacen.
-pub const LOUDNESS_REFERENCE_VERSION: u32 = 1;
+/// Versión del método de medida. v2 incluye el volumen, paneo, mute e Int. reales de cada pista.
+pub const LOUDNESS_REFERENCE_VERSION: u32 = 2;
 
 /// Fotogramas que se leen y miden por vuelta (1 s a 48 kHz): memoria constante sea cual sea la duración.
 const CHUNK_FRAMES: usize = 48_000;
@@ -56,20 +56,50 @@ pub struct SongLoudness {
     pub analyzed_at: u64,
 }
 
-/// Una pista que entra en la mezcla de referencia.
+/// Una pista que entra en la medida de la mezcla real.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackSpec {
     pub track_id: String,
     /// Secuencia dividida: solo el canal derecho es música (el izquierdo es click y guía).
     pub split: bool,
+    /// Volumen actual de la pista en Mezcla (factor lineal 0..=4).
+    pub gain: f32,
+    /// Paneo actual de la pista en Mezcla (-1..=1).
+    pub pan: f32,
+    /// Si la pista está en mute, no entra en la mezcla que escucha la sala.
+    pub muted: bool,
+    /// «Int.»: solo suena en auriculares, no sale al público.
+    pub monitor_only: bool,
 }
 
-/// Las pistas de la canción que salen por Main (bus «main» o «both»), igual que en el motor. Click y Guía no cuentan.
+fn sane_track_gain(v: Option<f32>) -> f32 {
+    match v {
+        Some(g) if g.is_finite() => g.clamp(0.0, 4.0),
+        _ => 1.0,
+    }
+}
+
+fn sane_track_pan(v: Option<f32>) -> f32 {
+    match v {
+        Some(p) if p.is_finite() => p.clamp(-1.0, 1.0),
+        _ => 0.0,
+    }
+}
+
+/// Las pistas de la canción que salen por Main (bus «main» o «both»), con su volumen, paneo, mute e Int. reales.
+/// Click y Guía no cuentan.
 pub fn main_track_specs(song: &LibrarySong) -> Vec<TrackSpec> {
     song.tracks
         .iter()
         .filter(|t| matches!(TrackBus::from_str(t.bus.as_deref().unwrap_or("main")), TrackBus::Main | TrackBus::Both))
-        .map(|t| TrackSpec { track_id: t.id.clone(), split: t.split_sequence.unwrap_or(false) })
+        .map(|t| TrackSpec {
+            track_id: t.id.clone(),
+            split: t.split_sequence.unwrap_or(false),
+            gain: sane_track_gain(t.gain),
+            pan: sane_track_pan(t.pan),
+            muted: t.muted.unwrap_or(false),
+            monitor_only: t.monitor_only.unwrap_or(false),
+        })
         .collect()
 }
 
@@ -90,8 +120,16 @@ pub fn signature(base_dir: &Path, project_id: &str, sample_rate: u32, specs: &[T
     for spec in specs {
         let meta = read_track_metadata(base_dir, project_id, sample_rate, &spec.track_id)?;
         parts.push(format!(
-            "{}|{}|{}|{}|{}",
-            spec.track_id, meta.created_at, meta.frame_count, meta.channels, spec.split
+            "{}|{}|{}|{}|{}|{:.3}|{:.2}|{}|{}",
+            spec.track_id,
+            meta.created_at,
+            meta.frame_count,
+            meta.channels,
+            spec.split,
+            spec.gain,
+            spec.pan,
+            spec.muted,
+            spec.monitor_only
         ));
     }
     parts.sort();
@@ -139,9 +177,11 @@ struct OpenTrack {
     frames: u64,
     mono: bool,
     split: bool,
+    gain: f32,
+    pan: f32,
 }
 
-/// Mide la mezcla de referencia de la canción a partir de su caché PCM.
+/// Mide la mezcla real de la canción (con faders, paneo, mutes e Int.) a partir de su caché PCM.
 pub fn analyze_reference_mix(
     base_dir: &Path,
     project_id: &str,
@@ -156,18 +196,39 @@ pub fn analyze_reference_mix(
 
     let mut tracks = Vec::with_capacity(specs.len());
     for spec in specs {
+        if spec.muted || spec.monitor_only || spec.gain <= 0.0 {
+            continue;
+        }
         let meta = read_track_metadata(base_dir, project_id, sample_rate, &spec.track_id)?;
         let path = get_track_pcm_path(base_dir, project_id, sample_rate, &spec.track_id);
         let file = File::open(&path).map_err(|e| format!("no se pudo abrir {}: {e}", path.display()))?;
-        tracks.push(OpenTrack { file, frames: meta.frame_count, mono: meta.channels == 1, split: spec.split });
+        tracks.push(OpenTrack {
+            file,
+            frames: meta.frame_count,
+            mono: meta.channels == 1,
+            split: spec.split,
+            gain: spec.gain,
+            pan: spec.pan,
+        });
+    }
+    if tracks.is_empty() {
+        return Ok(SongLoudness {
+            integrated_lufs: None,
+            loudness_range_lu: None,
+            true_peak_dbtp: None,
+            sample_peak_dbfs: None,
+            duration_sec: 0.0,
+            tracks_measured: 0,
+            signature,
+            reference_version: LOUDNESS_REFERENCE_VERSION,
+            analyzed_at: library::current_timestamp_ms(),
+        });
     }
     let total_frames = tracks.iter().map(|t| t.frames).max().unwrap_or(0);
 
     let mode = Mode::I | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
     let mut meter = EbuR128::new(2, sample_rate, mode).map_err(|e| format!("no se pudo crear el medidor: {e}"))?;
 
-    // Mismo reparto que el callback del motor, con ganancia 1 y paneo al centro.
-    let law = pan_law(0.0, 1.0);
     let mut raw = vec![0u8; CHUNK_FRAMES * 4];
     let mut mix_l = vec![0.0f32; CHUNK_FRAMES];
     let mut mix_r = vec![0.0f32; CHUNK_FRAMES];
@@ -184,6 +245,8 @@ pub fn analyze_reference_mix(
             if position >= track.frames {
                 continue;
             }
+            // Mismo reparto y ley de paneo que el callback del motor, usando la ganancia y paneo reales.
+            let law = pan_law(track.pan, track.gain);
             let take = ((track.frames - position) as usize).min(n);
             let bytes_per_frame = if track.mono { 2 } else { 4 };
             let wanted = take * bytes_per_frame;
@@ -502,7 +565,16 @@ mod tests {
     }
 
     fn main_specs(ids: &[&str]) -> Vec<TrackSpec> {
-        ids.iter().map(|id| TrackSpec { track_id: id.to_string(), split: false }).collect()
+        ids.iter()
+            .map(|id| TrackSpec {
+                track_id: id.to_string(),
+                split: false,
+                gain: 1.0,
+                pan: 0.0,
+                muted: false,
+                monitor_only: false,
+            })
+            .collect()
     }
 
     /// Ganancia (lineal) con la que el motor reparte una pista estéreo con L = R = 1 al centro.
@@ -586,7 +658,14 @@ mod tests {
             samples.push(0);
         }
         write_track(&dir, "p", "seq", &samples, frames as u64, true, "t1");
-        let specs = vec![TrackSpec { track_id: "seq".to_string(), split: true }];
+        let specs = vec![TrackSpec {
+            track_id: "seq".to_string(),
+            split: true,
+            gain: 1.0,
+            pan: 0.0,
+            muted: false,
+            monitor_only: false,
+        }];
         let r = analyze_reference_mix(&dir, "p", SR, &specs, &Unrestricted).unwrap();
         assert!(r.integrated_lufs.is_none(), "sin música en el canal derecho no hay sonoridad: {:?}", r.integrated_lufs);
         let _ = std::fs::remove_dir_all(&dir);
@@ -617,8 +696,35 @@ mod tests {
         let s1 = signature(&dir, "p", SR, &specs).unwrap();
         assert_eq!(s1, signature(&dir, "p", SR, &specs).unwrap(), "estable");
 
-        let split = vec![TrackSpec { track_id: "a".to_string(), split: true }];
+        let split = vec![TrackSpec {
+            track_id: "a".to_string(),
+            split: true,
+            gain: 1.0,
+            pan: 0.0,
+            muted: false,
+            monitor_only: false,
+        }];
         assert_ne!(s1, signature(&dir, "p", SR, &split).unwrap(), "el reparto cuenta");
+
+        let quieter = vec![TrackSpec {
+            track_id: "a".to_string(),
+            split: false,
+            gain: 0.5,
+            pan: 0.0,
+            muted: false,
+            monitor_only: false,
+        }];
+        assert_ne!(s1, signature(&dir, "p", SR, &quieter).unwrap(), "cambiar el volumen cambia la firma");
+
+        let muted = vec![TrackSpec {
+            track_id: "a".to_string(),
+            split: false,
+            gain: 1.0,
+            pan: 0.0,
+            muted: true,
+            monitor_only: false,
+        }];
+        assert_ne!(s1, signature(&dir, "p", SR, &muted).unwrap(), "mutear cambia la firma");
 
         write_track(&dir, "p", "a", &samples, frames, true, "t2"); // caché regenerada
         assert_ne!(s1, signature(&dir, "p", SR, &specs).unwrap(), "una caché nueva cambia la firma");
@@ -646,6 +752,68 @@ mod tests {
         write_track(&dir, "p", "a", &samples, frames, true, "t1");
         let r = analyze_reference_mix(&dir, "p", SR, &main_specs(&["a"]), &CancelAfter(std::cell::Cell::new(3)));
         assert_eq!(r, Err("cancelado".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn la_medida_usa_el_volumen_y_los_mutes_reales_de_la_mezcla() {
+        let dir = temp_dir("mezcla_real");
+        let (samples, frames) = sine(0.2, 4.0, true);
+        write_track(&dir, "p", "a", &samples, frames, true, "t1");
+        let full = analyze_reference_mix(&dir, "p", SR, &main_specs(&["a"]), &Unrestricted).unwrap();
+        let half = analyze_reference_mix(
+            &dir,
+            "p",
+            SR,
+            &[TrackSpec {
+                track_id: "a".to_string(),
+                split: false,
+                gain: 0.5,
+                pan: 0.0,
+                muted: false,
+                monitor_only: false,
+            }],
+            &Unrestricted,
+        )
+        .unwrap();
+        let delta = full.integrated_lufs.unwrap() - half.integrated_lufs.unwrap();
+        assert!((delta - 6.02).abs() < 0.25, "bajar a la mitad debe bajar ~6 dB, bajó {delta:.2}");
+
+        let muted = analyze_reference_mix(
+            &dir,
+            "p",
+            SR,
+            &[TrackSpec {
+                track_id: "a".to_string(),
+                split: false,
+                gain: 1.0,
+                pan: 0.0,
+                muted: true,
+                monitor_only: false,
+            }],
+            &Unrestricted,
+        )
+        .unwrap();
+        assert_eq!(muted.tracks_measured, 0);
+        assert!(muted.integrated_lufs.is_none());
+
+        let mon_only = analyze_reference_mix(
+            &dir,
+            "p",
+            SR,
+            &[TrackSpec {
+                track_id: "a".to_string(),
+                split: false,
+                gain: 1.0,
+                pan: 0.0,
+                muted: false,
+                monitor_only: true,
+            }],
+            &Unrestricted,
+        )
+        .unwrap();
+        assert_eq!(mon_only.tracks_measured, 0);
+        assert!(mon_only.integrated_lufs.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
