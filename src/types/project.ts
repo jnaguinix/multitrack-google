@@ -68,6 +68,13 @@ export type RepertoireFolder = 'imported' | 'setlist' | 'demos';
  * Sonoridad (EBU R128) de la mezcla de referencia de una canción, medida por el motor en segundo plano: las pistas de
  * música a ganancia 1, sin click ni guía y sin volumen master (ese se aplica al mostrarla, ver `utils/loudness.ts`).
  */
+export interface TrackLoudnessStat {
+  /** Potencia estéreo filtrada (~100 Hz) de la pista a ganancia 1,0. */
+  rmsPower: number;
+  /** Pico lineal máximo de la pista a ganancia 1,0. */
+  peak: number;
+}
+
 export interface SongLoudness {
   /** LUFS integrados; `null` si la mezcla es silencio o dura menos de 400 ms. */
   integratedLufs: number | null;
@@ -81,6 +88,8 @@ export interface SongLoudness {
   signature: string;
   referenceVersion: number;
   analyzedAt: number;
+  /** Energía y pico normalizados por pista (v3), para estimar con precisión al mover faders en vivo. */
+  trackStats?: Record<string, TrackLoudnessStat>;
 }
 
 export interface SongProject {
