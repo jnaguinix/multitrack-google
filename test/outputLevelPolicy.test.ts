@@ -343,6 +343,20 @@ assertNoJargon(formatWindowBadge(active));
   const adjPartial = computeLiveAdjustedLevel({ tracks: pianoDownOnly, loudness: statsLoudness }, baseTracks, strongPreset);
   // Con techo −1 dB y pico real aún en −2 dB, solo puede subir +1 dB (coincide con Rust al parar).
   assert.ok(Math.abs(adjPartial.autoGainDb - 1.0) < 0.1, `esperaba tope de techo +1,0 dB, obtuve ${adjPartial.autoGainDb}`);
+
+  // 16. Pista nueva o previamente en −∞ sin entrada en `trackStats`: usa mediana en la misma escala (sin salto de +23 dB).
+  const baseWithZero = [
+    ...baseTracks,
+    { id: 't3', name: 'Órgano', role: 'organ', bus: 'main', gain: 0, pan: 0, muted: false, soloed: false, peaks: [0.5, 0.5] },
+  ] as unknown as SongProject['tracks'];
+  const smallStats = {
+    t1: { rmsPower: 0.0005, peak: 0.2 },
+    t2: { rmsPower: 0.0005, peak: 0.2 },
+  };
+  const organUp = baseWithZero.map((t) => (t.id === 't3' ? { ...t, gain: 1.0 } : t));
+  const deltaOrgan = computeMixDelta(baseWithZero, organUp, smallStats)!;
+  // Con 3 pistas iguales en lugar de 2, la potencia sube 10*log10(3/2) ≈ +1,76 dB (NO +23 dB).
+  assert.ok(Math.abs(deltaOrgan.avgDeltaDb - 1.76) < 0.2, `esperaba ~+1,8 dB al activar una 3ª pista, obtuve ${deltaOrgan.avgDeltaDb}`);
 }
 
-console.log('outputLevelPolicy: OK (15 casos)');
+console.log('outputLevelPolicy: OK (16 casos)');
