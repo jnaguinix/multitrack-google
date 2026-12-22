@@ -28,8 +28,8 @@ use crate::library::{self, LibrarySong};
 /// Versión del método de medida. v2 incluye el volumen, paneo, mute e Int. reales de cada pista.
 pub const LOUDNESS_REFERENCE_VERSION: u32 = 2;
 
-/// Fotogramas que se leen y miden por vuelta (1 s a 48 kHz): memoria constante sea cual sea la duración.
-const CHUNK_FRAMES: usize = 48_000;
+/// Fotogramas que se leen y miden por vuelta (2 s a 48 kHz): reduce llamadas a disco manteniendo respuesta rápida al dar Play.
+const CHUNK_FRAMES: usize = 96_000;
 
 /// Resultado del análisis de una canción (referencia: pistas de Main a ganancia 1, sin volumen master).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -226,7 +226,8 @@ pub fn analyze_reference_mix(
     }
     let total_frames = tracks.iter().map(|t| t.frames).max().unwrap_or(0);
 
-    let mode = Mode::I | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
+    // Solo sonoridad integrada + pico de muestra (evita el sobremuestreo 4× de TRUE_PEAK y LRA, ~10× más rápido).
+    let mode = Mode::I | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
     let mut meter = EbuR128::new(2, sample_rate, mode).map_err(|e| format!("no se pudo crear el medidor: {e}"))?;
 
     let mut raw = vec![0u8; CHUNK_FRAMES * 4];
@@ -276,14 +277,14 @@ pub fn analyze_reference_mix(
         position += n as u64;
     }
 
-    let true_peak = (0..2).filter_map(|ch| meter.true_peak(ch).ok()).fold(0.0f64, f64::max);
     let sample_peak = (0..2).filter_map(|ch| meter.sample_peak(ch).ok()).fold(0.0f64, f64::max);
+    let peak_db = to_db(sample_peak);
 
     Ok(SongLoudness {
         integrated_lufs: meter.loudness_global().ok().and_then(finite),
-        loudness_range_lu: meter.loudness_range().ok().and_then(finite),
-        true_peak_dbtp: to_db(true_peak),
-        sample_peak_dbfs: to_db(sample_peak),
+        loudness_range_lu: None,
+        true_peak_dbtp: peak_db,
+        sample_peak_dbfs: peak_db,
         duration_sec: total_frames as f64 / f64::from(sample_rate.max(1)),
         tracks_measured: tracks.len() as u32,
         signature,
@@ -396,8 +397,8 @@ impl AnalysisControl for JobControl {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        // Cede el procesador entre vuelta y vuelta: el análisis nunca debe notarse.
-        std::thread::sleep(Duration::from_millis(2));
+        // Cede el hilo sin dormir 15,6 ms (el temporizador de Windows convertía sleep(2ms) en ~5–8 s por canción).
+        std::thread::yield_now();
         Ok(())
     }
 }
@@ -411,12 +412,17 @@ impl LoudnessQueue {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Encola el análisis de una canción (si ya está en cola o analizándose, no hace nada). Devuelve si se encoló.
+    /// Encola el análisis de una canción. Si la misma canción ya se estaba midiendo (p. ej. con faders viejos),
+    /// cancela esa medida y vuelve a encolarla para que gane siempre la mezcla más reciente.
     pub fn enqueue(self: &Arc<Self>, app: &AppHandle, project_id: &str, sample_rate: u32) -> bool {
         {
             let mut inner = self.lock();
-            let running_same = inner.running.as_ref().is_some_and(|(id, _)| id == project_id);
-            if running_same || inner.queue.iter().any(|j| j.project_id == project_id) {
+            if let Some((id, cancel_flag)) = &inner.running {
+                if id == project_id {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                }
+            }
+            if inner.queue.iter().any(|j| j.project_id == project_id) {
                 return false;
             }
             inner.queue.push_back(Job { project_id: project_id.to_string(), sample_rate });

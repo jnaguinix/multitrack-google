@@ -227,13 +227,27 @@ export function computeSongLevelAdjustment(
   let label = 'Ya está pareja';
   let summary = 'Ya suena dentro del rango elegido.';
 
-  if (measuredPeakDb !== null && measuredPeakDb > settings.ceilingDb + 0.05) {
+  if (measuredDb > settings.floorDb + 0.25) {
+    // Canción más fuerte que el objetivo: bajar hasta el objetivo (y más si el pico aún supera el techo).
+    const cutToTarget = settings.floorDb - measuredDb;
+    const cutToCeiling =
+      measuredPeakDb !== null && measuredPeakDb + cutToTarget > settings.ceilingDb + 0.05
+        ? settings.ceilingDb - measuredPeakDb
+        : cutToTarget;
+    autoGainDb = Math.min(cutToTarget, cutToCeiling);
+    status = 'cut';
+    limitedByCeiling = cutToCeiling < cutToTarget - 0.05;
+    label = `Baja ${formatPlainDb(autoGainDb)}`;
+    summary = limitedByCeiling
+      ? 'Venía demasiado fuerte; se baja para proteger la consola.'
+      : 'Venía más fuerte que el resto; se baja para igualar el volumen.';
+  } else if (measuredPeakDb !== null && measuredPeakDb > settings.ceilingDb + 0.05) {
     autoGainDb = settings.ceilingDb - measuredPeakDb;
     status = 'cut';
     limitedByCeiling = true;
     label = `Baja ${formatPlainDb(autoGainDb)}`;
     summary = 'Venía demasiado fuerte; se baja para proteger la consola.';
-  } else if (measuredDb < settings.floorDb - 0.05) {
+  } else if (measuredDb < settings.floorDb - 0.25) {
     const needed = settings.floorDb - measuredDb;
     const headroom = measuredPeakDb !== null ? Math.max(0, settings.ceilingDb - measuredPeakDb) : Infinity;
     const applied = Math.min(needed, settings.maxBoostDb, headroom);

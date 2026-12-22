@@ -9,6 +9,7 @@ import {
   OUTPUT_LEVEL_PRESETS,
   computeSongLevelAdjustment,
   formatPlainDb,
+  linearToDb,
   matchOutputLevelPreset,
   sanitizeOutputLevelSettings,
   suggestMixLift,
@@ -91,7 +92,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
     <Dialog label="Emparejar volumen del Setlist" onClose={onClose} size="md" dismissOnBackdrop>
       <DialogHeader
         title="Emparejar volumen del Setlist"
-        description="Sube las canciones bajitas y frena las muy fuertes para que entren parejas a tu consola. No cambia click, guía ni auriculares."
+        description="Mantiene todas las canciones al mismo volumen objetivo (por canción y suavemente en vivo si mueves pistas). No cambia click, guía ni auriculares."
         icon={Gauge}
         onClose={onClose}
       />
@@ -117,7 +118,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             </div>
             <p className="text-xs text-[var(--lt-mut)]">
               {settings.enabled
-                ? 'Las canciones se ajustan solas al cambiar de tema.'
+                ? 'Se nivela por canción y se acompaña suavemente en vivo al mover pistas (el fader Main queda libre para fundidos).'
                 : 'Apagado: cada canción suena a su volumen original.'}
             </p>
           </div>
@@ -198,10 +199,19 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
               {rows.map(({ song, padOnly, adj, mixLift }) => {
                 const isSongPlaying = playingSongId === song.id;
+                const manualMasterDb =
+                  typeof song.masterGain === 'number' && Number.isFinite(song.masterGain) && song.masterGain > 0
+                    ? linearToDb(song.masterGain)
+                    : 0;
+                const masterMoved = !padOnly && Math.abs(manualMasterDb) >= 0.5;
                 const rangeText =
                   !padOnly && adj.measuredDb !== null && adj.resultDb !== null
-                    ? `de ${formatPlainDb(adj.measuredDb)} → queda en ${formatPlainDb(adj.resultDb)}`
-                    : null;
+                    ? `de ${formatPlainDb(adj.measuredDb)} → queda en ${formatPlainDb(adj.resultDb)}${
+                        masterMoved ? ` · Main en ${formatPlainDb(manualMasterDb, { signed: true })}` : ''
+                      }`
+                    : masterMoved
+                      ? `Main en ${formatPlainDb(manualMasterDb, { signed: true })}`
+                      : null;
                 const shortfall =
                   !padOnly && adj.limitedByMaxBoost && adj.resultDb !== null
                     ? Math.max(0, settings.floorDb - adj.resultDb)
@@ -376,7 +386,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
               </p>
               <div>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--lt-text)]">Piso (volumen mínimo)</span>
+                  <span className="text-xs font-medium text-[var(--lt-text)]">Volumen objetivo</span>
                   <span className="text-xs font-mono text-[var(--lt-mut)]">{formatPlainDb(settings.floorDb, { decimals: 0 })}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">

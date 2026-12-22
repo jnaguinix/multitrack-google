@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::audio::instrument_routing::{CategoryRouteTable, CategoryRoutingSlot, RouteCategory};
 use crate::audio::metronome::MetronomeEngine;
 use crate::audio::output::AudioStreamStats;
-use crate::audio::output_ceiling::{soft_limit_music, MusicCeilingSlot};
+use crate::audio::output_ceiling::{soft_limit_music, LiveMusicLeveler, MusicCeilingSlot};
 use crate::audio::pad::{PadControl, PadSynth};
 use crate::audio::pad_packs::PadPackBridge;
 use crate::audio::routing::{music_mono, soft_limit, RoutingSlot, LIMITER_KNEE, MAX_OUTPUTS};
@@ -116,6 +116,8 @@ pub struct BlockMixer {
     smooth_auto_level: f32,
     /// Techo de música suavizado (evita clics al activar o bajar el techo mientras suena).
     smooth_ceiling: f32,
+    /// Nivelador automático suave en tiempo real sobre las salidas de música (post-mezcla, antes del techo).
+    live_leveler: LiveMusicLeveler,
 }
 
 /// Guarda `value` en `slot` si es menor (mínimo atómico sin bloqueos).
@@ -174,6 +176,7 @@ impl BlockMixer {
             smooth_monitor: f32::NAN,
             smooth_auto_level: f32::NAN,
             smooth_ceiling: f32::NAN,
+            live_leveler: LiveMusicLeveler::new(),
         }
     }
 
@@ -204,6 +207,7 @@ impl BlockMixer {
             smooth_monitor,
             smooth_auto_level,
             smooth_ceiling,
+            live_leveler,
         } = self;
 
         let t0 = Instant::now();
@@ -216,6 +220,7 @@ impl BlockMixer {
 
         if !s.is_playing.load(Ordering::Relaxed) {
             if !pad_synth.has_active_tail() {
+                live_leveler.reset();
                 data.fill(0.0);
                 return;
             }
@@ -682,12 +687,35 @@ impl BlockMixer {
 
         // Matriz de ruteo heredada (si no está activo el ruteo modular por categoría).
         let route = s.routing.load();
-        let music_ceiling = s.music_ceiling.load();
+        let level_cfg = s.music_ceiling.load_config();
+        let music_ceiling = level_cfg.map(|(c, _)| c);
         let ceiling_target = music_ceiling.unwrap_or(1.0).clamp(0.05, 1.0);
         let ceiling0 = if smooth_ceiling.is_finite() { *smooth_ceiling } else { ceiling_target };
         *smooth_ceiling = smooth_toward(ceiling0, ceiling_target, alpha);
         let ceiling_active = music_ceiling.is_some() || ceiling0 < 0.999 || *smooth_ceiling < 0.999;
         let d_ceiling = (*smooth_ceiling - ceiling0) * inv_frames;
+
+        // Nivelador en tiempo real sobre la suma post-pistas (antes del fader manual Main, para no pelear con
+        // fundidos manuales de Main, y antes de sumar Click, Guía y Monitor).
+        let (live0, d_live) = if !pad_only_active && (level_cfg.is_some() || (live_leveler.advance_block(0.0, 0.0, 0, sample_rate, None).0 - 1.0).abs() > 1e-4) {
+            let mut power_sum = 0.0f32;
+            let mut peak = 0.0f32;
+            if level_cfg.is_some() {
+                for f in 0..frames {
+                    let ag = auto0 + d_auto * ((f + 1) as f32);
+                    let pl = (main_l[f] + both_l[f]) * ag;
+                    let pr = (main_r[f] + both_r[f]) * ag;
+                    power_sum += pl * pl + pr * pr;
+                    peak = peak.max(pl.abs().max(pr.abs()));
+                }
+            }
+            let block_power = if frames > 0 { power_sum / frames as f32 } else { 0.0 };
+            let (lg0, lg1) = live_leveler.advance_block(block_power, peak, frames, sample_rate, level_cfg);
+            (lg0, (lg1 - lg0) * inv_frames)
+        } else {
+            (1.0, 0.0)
+        };
+        let live_active = (live0 - 1.0).abs() > 1e-4 || d_live.abs() > 1e-7;
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
         let (mut mk_l, mut mk_r, mut ck, mut ok_l, mut ok_r) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -724,8 +752,9 @@ impl BlockMixer {
 
             clk_pk = clk_pk.max((click_buf[f] * cue_g * fade_g * end_g).abs());
 
-            let m_l = (main_l[f] + both_l[f]) * master_g;
-            let m_r = (main_r[f] + both_r[f]) * master_g;
+            let live_g = live0 + d_live * t;
+            let m_l = (main_l[f] + both_l[f]) * master_g * live_g;
+            let m_r = (main_r[f] + both_r[f]) * master_g * live_g;
             let click_src = ((cue_l[f] + cue_r[f] + both_l[f] + both_r[f]) * 0.5 + click_buf[f]) * cue_g * click_env;
             let guide_src = (guide_l[f] + guide_r[f]) * 0.5 * cue_g * click_env;
             let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
@@ -737,6 +766,11 @@ impl BlockMixer {
                     cat_route
                         .dest(RouteCategory::Pad)
                         .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
+                }
+                if live_active {
+                    for v in frame.iter_mut() {
+                        *v *= live_g;
+                    }
                 }
                 if ceiling_active {
                     // Techo suave solo en las salidas de música, antes de sumar Click, Guía y Monitor.
