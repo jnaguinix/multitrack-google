@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
+  MIX_LIFT_TARGET_PEAK_DB,
   OUTPUT_LEVEL_PRESETS,
   applyMixLiftDb,
+  captureMixLiftUndo,
   computeSongLevelAdjustment,
   dbToLinear,
   effectiveMasterGain,
   formatPlainDb,
   formatWindowBadge,
+  linearToDb,
   matchOutputLevelPreset,
+  restoreMixLiftUndo,
   sanitizeOutputLevelSettings,
   suggestMixLift,
   type OutputLevelSettings,
 } from '../src/utils/outputLevelPolicy';
+import { dbFromPos, posFromDb } from '../src/utils/faderCurve';
 import type { SongProject } from '../src/types/project';
 
 const active: OutputLevelSettings = {
@@ -161,7 +166,7 @@ assertNoJargon(formatWindowBadge(active));
   assertNoJargon(strong.summary);
 }
 
-// 12. Sugerencia y subida proporcional de mezcla cuando los faders están bajos
+// 12. Sugerencia y subida proporcional de mezcla (tope −6 dB, vista previa y deshacer)
 {
   const makeSong = (gains: { piano: number; bass: number; muted: number; click: number; guide: number; intTrack: number }) =>
     ({
@@ -199,26 +204,37 @@ assertNoJargon(formatWindowBadge(active));
   });
   const suggestion = suggestMixLift(lowMix, normalPreset);
   assert.ok(suggestion, 'debe sugerir subir mezcla cuando los faders están en −24/−27 dB');
-  assert.ok(Math.abs(suggestion.liftDb - 24.0) < 0.2, `esperaba ~+24 dB, obtuve ${suggestion.liftDb}`);
+  assert.equal(suggestion.targetPeakDb, MIX_LIFT_TARGET_PEAK_DB);
+  assert.ok(Math.abs(suggestion.liftDb - 18.0) < 0.2, `esperaba ~+18 dB (tope −6 dB), obtuve ${suggestion.liftDb}`);
+  assert.equal(suggestion.preview.length, 2);
+  assert.equal(suggestion.preview[0].name, 'Piano');
+  assert.ok(Math.abs(suggestion.preview[0].afterDb - -6.0) < 0.2);
+  assert.ok(Math.abs(suggestion.preview[1].afterDb - -9.0) < 0.2);
 
+  const undo = captureMixLiftUndo(lowMix, suggestion.liftDb);
   const lifted = applyMixLiftDb(lowMix, suggestion.liftDb);
-  // Piano (más alto) llega a 0 dB; Bajo conserva la diferencia exacta de 3 dB.
-  assert.ok(Math.abs(lifted.tracks[0].gain - 1.0) < 0.01, `Piano esperaba ~1.0, obtuve ${lifted.tracks[0].gain}`);
-  assert.ok(Math.abs(lifted.tracks[1].gain / lifted.tracks[0].gain - dbToLinear(-3)) < 0.01, 'balance exacto conservado');
+  // Piano (más alto) queda en −6,0 dB; Bajo conserva la diferencia exacta de 3 dB (−9,0 dB).
+  assert.ok(Math.abs(linearToDb(lifted.tracks[0].gain) - -6.0) < 0.05, `Piano esperaba −6 dB, obtuve ${linearToDb(lifted.tracks[0].gain)}`);
+  assert.ok(Math.abs(linearToDb(lifted.tracks[1].gain) - linearToDb(lifted.tracks[0].gain) - -3.0) < 0.05, 'balance exacto conservado');
   // Muted, Click, Guía e Int. intactos.
   assert.equal(lifted.tracks[2].gain, 0.5);
   assert.equal(lifted.tracks[3].gain, 0.8);
   assert.equal(lifted.tracks[4].gain, 0.7);
   assert.equal(lifted.tracks[5].gain, 0.6);
-  // Medida optimista desplazada (+24 dB) para evitar salto de volumen; signature intacta para reconfirmación Rust.
+  // Medida optimista desplazada (+18 dB) para evitar salto de volumen; signature intacta para reconfirmación Rust.
   assert.ok(Math.abs(lifted.loudness!.integratedLufs! - (-49.75 + suggestion.liftDb)) < 0.05);
   assert.equal(lifted.loudness!.signature, 'sig-1');
-  // Tras subir los faders a 0 dB, ya no sugiere subir mezcla.
+  // Tras subir los faders a −6 dB, ya no sugiere subir más.
   assert.equal(suggestMixLift(lifted, normalPreset), null);
-  // Si ya están cerca de 0 dB desde el principio (stems suaves de origen), NO sugiere tocar faders.
+  // Deshacer restaura exactamente las ganancias y la medida previas.
+  const restored = restoreMixLiftUndo(lifted, undo);
+  assert.equal(restored.tracks[0].gain, lowMix.tracks[0].gain);
+  assert.equal(restored.tracks[1].gain, lowMix.tracks[1].gain);
+  assert.equal(restored.loudness!.integratedLufs, -49.75);
+  // Si ya están cerca de 0 dB o −6 dB (stems suaves de origen), NO sugiere tocar faders.
   const quietRawStems = makeSong({
-    piano: 1.0,
-    bass: 0.7,
+    piano: dbToLinear(-6),
+    bass: dbToLinear(-9),
     muted: 0.5,
     click: 0.8,
     guide: 0.7,
@@ -227,4 +243,18 @@ assertNoJargon(formatWindowBadge(active));
   assert.equal(suggestMixLift(quietRawStems, normalPreset), null);
 }
 
-console.log('outputLevelPolicy: OK (12 casos)');
+// 13. Curva de fader estilo consola (−40..+10 dB)
+{
+  assert.equal(posFromDb(-Infinity), 0);
+  assert.ok(Math.abs(posFromDb(-40) - 0.04) < 1e-6);
+  assert.ok(Math.abs(posFromDb(-15) - 0.4) < 1e-6);
+  assert.ok(Math.abs(posFromDb(-10) - 0.5) < 1e-6);
+  assert.ok(Math.abs(posFromDb(0) - 0.75) < 1e-6);
+  assert.ok(Math.abs(posFromDb(10) - 1.0) < 1e-6);
+  assert.equal(dbFromPos(0.03), -Infinity);
+  for (const db of [-40, -25, -20, -15, -12, -10, -6, -3, 0, 3, 6, 10]) {
+    assert.ok(Math.abs(dbFromPos(posFromDb(db)) - db) < 1e-4, `ida y vuelta falló en ${db} dB`);
+  }
+}
+
+console.log('outputLevelPolicy: OK (13 casos)');

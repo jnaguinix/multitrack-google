@@ -12,11 +12,15 @@ import { hasAnyMonitorSend } from '../utils/trackMonitorMode';
 import { computeMixerLevels, padLevels, trackLevels } from '../utils/mixerLevels';
 import { DEFAULT_PAD_GAIN, isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex } from '../utils/padSong';
 import { SongMapStrip } from './SongMapStrip';
+import {
+  FADER_GAIN_TICKS as GAIN_TICKS,
+  FADER_MAX_DB as MAX_DB,
+  FADER_MIN_DB as MIN_DB,
+  dbFromPos,
+  posFromDb,
+} from '../utils/faderCurve';
 
-const MIN_DB = -40;
-const MAX_DB = 10;
-const MUTE_TRAVEL = 0.04;
-const GAIN_TICKS = [MAX_DB, 0, -10, -20, MIN_DB];
+export { dbFromPos, posFromDb };
 
 export function gainToDb(gain: number): number {
   if (!Number.isFinite(gain) || gain <= 0) return -Infinity;
@@ -27,17 +31,6 @@ export function dbToGain(db: number): number {
   if (!Number.isFinite(db)) return 0;
   const clamped = Math.max(MIN_DB, Math.min(MAX_DB, db));
   return Number(Math.pow(10, clamped / 20).toFixed(4));
-}
-
-export function posFromDb(db: number): number {
-  if (!Number.isFinite(db)) return 0;
-  const normalized = Math.max(0, Math.min(1, (db - MIN_DB) / (MAX_DB - MIN_DB)));
-  return MUTE_TRAVEL + normalized * (1 - MUTE_TRAVEL);
-}
-
-export function dbFromPos(pos: number): number {
-  if (pos < MUTE_TRAVEL) return -Infinity;
-  return MIN_DB + (pos - MUTE_TRAVEL) / (1 - MUTE_TRAVEL) * (MAX_DB - MIN_DB);
 }
 
 export function formatDb(db: number): string {

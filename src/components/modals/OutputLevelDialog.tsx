@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Gauge, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Gauge, RefreshCw, ShieldCheck, Undo2 } from 'lucide-react';
 import type { SongProject } from '../../types/project';
 import { isPadOnlySong } from '../../utils/padSong';
 import {
@@ -25,6 +25,8 @@ interface OutputLevelDialogProps {
   isRecalculating?: boolean;
   onRecalculate?: () => void;
   onBoostSongMix?: (songId: string, liftDb: number) => void;
+  onUndoBoostSongMix?: (songId: string) => void;
+  undoLiftBySongId?: Record<string, number>;
   playingSongId?: string | null;
 }
 
@@ -41,10 +43,13 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
   isRecalculating = false,
   onRecalculate,
   onBoostSongMix,
+  onUndoBoostSongMix,
+  undoLiftBySongId,
   playingSongId = null,
 }) => {
   const activePreset = matchOutputLevelPreset(settings);
   const [showAdvanced, setShowAdvanced] = useState(activePreset === 'custom');
+  const [confirmLiftSongId, setConfirmLiftSongId] = useState<string | null>(null);
 
   // Al abrir el diálogo, refresca la medida de cualquier canción cuya mezcla haya cambiado.
   useEffect(() => {
@@ -258,26 +263,91 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                         )}
                       </div>
                     )}
-                    {mixLift && onBoostSongMix && (
-                      <div className="flex items-center justify-end pt-0.5">
-                        <button
-                          type="button"
-                          disabled={isSongPlaying}
-                          onClick={() => onBoostSongMix(song.id, mixLift.liftDb)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--lt-accent)]/50 bg-[var(--lt-accent)]/10 px-2 py-1 text-xs font-medium text-[var(--lt-accent)] hover:bg-[var(--lt-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                          title={
-                            isSongPlaying
-                              ? 'Pausa la canción antes de subir los faders'
-                              : 'Sube todos los faders activos de música hasta 0 dB manteniendo su balance exacto (Click, Guía y Monitor intactos)'
-                          }
-                        >
-                          <ArrowUpRight size={13} aria-hidden="true" />
-                          <span>
-                            {isSongPlaying
-                              ? 'Pausa para subir mezcla'
-                              : `Subir mezcla ${formatPlainDb(mixLift.liftDb, { signed: true })}`}
-                          </span>
-                        </button>
+                    {((mixLift && onBoostSongMix) || (undoLiftBySongId?.[song.id] !== undefined && onUndoBoostSongMix)) && (
+                      <div className="space-y-1.5 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {undoLiftBySongId?.[song.id] !== undefined && onUndoBoostSongMix && (
+                            <button
+                              type="button"
+                              disabled={isSongPlaying}
+                              onClick={() => {
+                                setConfirmLiftSongId(null);
+                                onUndoBoostSongMix(song.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--lt-line)] bg-[var(--lt-strip)] px-2 py-1 text-xs font-medium text-[var(--lt-text)] hover:border-[var(--lt-accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                              title={
+                                isSongPlaying
+                                  ? 'Pausa la canción antes de deshacer'
+                                  : 'Devolver los faders exactamente a como estaban antes de subir la mezcla'
+                              }
+                            >
+                              <Undo2 size={13} aria-hidden="true" />
+                              <span>Deshacer ({formatPlainDb(undoLiftBySongId[song.id], { signed: true })})</span>
+                            </button>
+                          )}
+                          {mixLift && onBoostSongMix && confirmLiftSongId !== song.id && (
+                            <button
+                              type="button"
+                              disabled={isSongPlaying}
+                              onClick={() => setConfirmLiftSongId(song.id)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--lt-accent)]/50 bg-[var(--lt-accent)]/10 px-2 py-1 text-xs font-medium text-[var(--lt-accent)] hover:bg-[var(--lt-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                              title={
+                                isSongPlaying
+                                  ? 'Pausa la canción antes de subir los faders'
+                                  : 'Ver cómo quedarán los faders antes de subirlos por igual hasta −6,0 dB'
+                              }
+                            >
+                              <ArrowUpRight size={13} aria-hidden="true" />
+                              <span>
+                                {isSongPlaying
+                                  ? 'Pausa para subir mezcla'
+                                  : `Sugerir subida ${formatPlainDb(mixLift.liftDb, { signed: true })}`}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        {mixLift && onBoostSongMix && confirmLiftSongId === song.id && (
+                          <div className="space-y-1.5 rounded-md border border-[var(--lt-accent)]/40 bg-[var(--lt-strip)] p-2.5 text-xs">
+                            <p className="text-[var(--lt-mut)]">
+                              Todas las pistas activas suben exactamente{' '}
+                              <strong className="text-[var(--lt-text)]">
+                                {formatPlainDb(mixLift.liftDb, { signed: true })}
+                              </strong>{' '}
+                              (la más fuerte queda en {formatPlainDb(mixLift.targetPeakDb)}). Click, Guía, Int. y mute no se tocan.
+                            </p>
+                            <div className="max-h-32 space-y-0.5 overflow-y-auto pr-1">
+                              {mixLift.preview.map((row) => (
+                                <div key={row.trackId} className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                                  <span className="truncate font-sans text-[var(--lt-text)]">{row.name}</span>
+                                  <span className="shrink-0 text-[var(--lt-mut)]">
+                                    {formatPlainDb(row.beforeDb)} →{' '}
+                                    <strong className="text-[var(--lt-accent)]">{formatPlainDb(row.afterDb)}</strong>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmLiftSongId(null)}
+                                className="lt-control text-xs"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSongPlaying}
+                                onClick={() => {
+                                  setConfirmLiftSongId(null);
+                                  onBoostSongMix(song.id, mixLift.liftDb);
+                                }}
+                                className="lt-control lt-btn-primary text-xs"
+                              >
+                                Aplicar ({formatPlainDb(mixLift.liftDb, { signed: true })})
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
