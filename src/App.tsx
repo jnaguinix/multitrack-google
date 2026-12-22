@@ -18,7 +18,13 @@ import { useNativeCacheBanner } from './hooks/useNativeCacheBanner';
 import { useSetlistCaching } from './hooks/useSetlistCaching';
 import { useLoudnessAnalysis } from './hooks/useLoudnessAnalysis';
 import { useOutputLevel } from './hooks/useOutputLevel';
-import { applyMixLiftDb, formatPlainDb } from './utils/outputLevelPolicy';
+import {
+  applyMixLiftDb,
+  captureMixLiftUndo,
+  formatPlainDb,
+  restoreMixLiftUndo,
+  type MixLiftUndo,
+} from './utils/outputLevelPolicy';
 import { useProjectActivation } from './hooks/useProjectActivation';
 import { useAlwaysMountedSong } from './hooks/useAlwaysMountedSong';
 import { useProjectPersistence } from './hooks/useProjectPersistence';
@@ -294,7 +300,10 @@ export default function App() {
     }
   };
 
-  // Sube proporcionalmente los faders de música de una canción (hasta 0 dB) desde «Emparejar volumen».
+  // Historial de «Deshacer» para la subida proporcional de faders (por canción).
+  const [mixLiftUndoMap, setMixLiftUndoMap] = useState<Record<string, MixLiftUndo>>({});
+
+  // Sube proporcionalmente los faders de música de una canción (hasta −6 dB) desde «Emparejar volumen».
   const handleBoostSongMix = useCallback(
     (songId: string, liftDb: number) => {
       if (currentProjectRef.current?.id === songId) {
@@ -302,12 +311,17 @@ export default function App() {
           showToast('Pausa la canción antes de subir los faders.');
           return;
         }
-        updateCurrentProject((prev) => applyMixLiftDb(prev, liftDb));
+        const prev = currentProjectRef.current;
+        const undo = captureMixLiftUndo(prev, liftDb);
+        setMixLiftUndoMap((m) => ({ ...m, [songId]: undo }));
+        updateCurrentProject((p) => applyMixLiftDb(p, liftDb));
       } else {
         const existing = projectsRef.current.find((p) => p.id === songId);
         if (!existing) return;
         const next = applyMixLiftDb(existing, liftDb);
         if (next === existing) return;
+        const undo = captureMixLiftUndo(existing, liftDb);
+        setMixLiftUndoMap((m) => ({ ...m, [songId]: undo }));
         setProjects((list) => {
           const updated = list.map((p) => (p.id === songId ? next : p));
           projectsRef.current = updated;
@@ -315,9 +329,41 @@ export default function App() {
         });
         void projectSaves.saveNow(next);
       }
-      showToast(`Mezcla subida ${formatPlainDb(liftDb, { signed: true })} (Click, Guía y Monitor intactos).`);
+      showToast(`Mezcla subida ${formatPlainDb(liftDb, { signed: true })} (Click, Guía, Int. y mute intactos).`);
     },
     [transport.isPlaying, updateCurrentProject, showToast]
+  );
+
+  // Restaura exactamente los faders guardados antes de la última subida proporcional de esa canción.
+  const handleUndoBoostSongMix = useCallback(
+    (songId: string) => {
+      const undo = mixLiftUndoMap[songId];
+      if (!undo) return;
+      if (currentProjectRef.current?.id === songId) {
+        if (transport.isPlaying) {
+          showToast('Pausa la canción antes de deshacer.');
+          return;
+        }
+        updateCurrentProject((p) => restoreMixLiftUndo(p, undo));
+      } else {
+        const existing = projectsRef.current.find((p) => p.id === songId);
+        if (!existing) return;
+        const next = restoreMixLiftUndo(existing, undo);
+        setProjects((list) => {
+          const updated = list.map((p) => (p.id === songId ? next : p));
+          projectsRef.current = updated;
+          return updated;
+        });
+        void projectSaves.saveNow(next);
+      }
+      setMixLiftUndoMap((m) => {
+        const copy = { ...m };
+        delete copy[songId];
+        return copy;
+      });
+      showToast('Faders devueltos a como estaban antes de subir la mezcla.');
+    },
+    [mixLiftUndoMap, transport.isPlaying, updateCurrentProject, showToast]
   );
 
   const { handleInstantImportFiles, handleImportNative } = useImportFlow({
@@ -891,6 +937,10 @@ export default function App() {
           isRecalculating={isRecalculating}
           onRecalculate={recalculateSetlist}
           onBoostSongMix={handleBoostSongMix}
+          onUndoBoostSongMix={handleUndoBoostSongMix}
+          undoLiftBySongId={Object.fromEntries(
+            Object.entries(mixLiftUndoMap).map(([id, u]) => [id, u.liftDb])
+          )}
           playingSongId={transport.isPlaying ? currentProject?.id ?? null : null}
         />
       )}

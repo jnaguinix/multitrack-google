@@ -295,13 +295,36 @@ export function effectiveMasterGain(
   return manual * autoGainLinear;
 }
 
+/** Tope al que se lleva el fader de música más alto al sugerir una subida (deja 6 dB libres hacia 0 dB). */
+export const MIX_LIFT_TARGET_PEAK_DB = -6.0;
+
+export interface MixLiftTrackPreview {
+  trackId: string;
+  name: string;
+  beforeDb: number;
+  afterDb: number;
+}
+
 export interface MixLiftSuggestion {
-  /** dB que se subirán por igual en todas las pistas activas de música (sin pasar ningún fader de 0 dB). */
+  /** dB que se subirán por igual en todas las pistas activas de música (sin pasar la más fuerte de −6 dB). */
   liftDb: number;
   /** Nivel en dB del fader de música más alto antes de subir. */
   maxActiveDb: number;
+  /** Nivel objetivo en dB para el fader más alto (`−6,0 dB`). */
+  targetPeakDb: number;
   /** dB que aún compensará el ajuste automático después de subir la mezcla (0 si queda cubierta). */
   remainingAutoDb: number;
+  /** Lista exacta «antes → después» para confirmar antes de tocar ningún fader. */
+  preview: MixLiftTrackPreview[];
+}
+
+export interface MixLiftUndo {
+  /** Ganancias previas por `trackId` para restaurar exactamente como estaban. */
+  gainsById: Record<string, number>;
+  /** Medida de sonoridad previa (para devolver también el ajuste automático exacto). */
+  loudness?: SongProject['loudness'];
+  /** Cantidad en dB que se aplicó (para etiquetar el botón «Deshacer»). */
+  liftDb: number;
 }
 
 function isLiftableMusicTrack(t: SongProject['tracks'][number]): boolean {
@@ -310,8 +333,9 @@ function isLiftableMusicTrack(t: SongProject['tracks'][number]): boolean {
 
 /**
  * Detecta si una canción necesita subir volumen principalmente porque sus **faders** están bajos
- * (no porque el archivo original venga suave). Sugiere subir todos los faders activos por igual
- * hasta que el más alto llegue a `0,0 dB`, preservando el balance exacto y evitando un `+30 dB` oculto.
+ * (por debajo de −8 dB) y no solo porque el archivo original venga suave.
+ * Propone subir todas las pistas activas exactamente lo mismo, dejando la más fuerte en `−6,0 dB`
+ * para conservar la mezcla exacta y dejar margen si luego quieres subir un instrumento.
  */
 export function suggestMixLift(
   song: Pick<SongProject, 'tracks' | 'loudness'> | null | undefined,
@@ -326,25 +350,68 @@ export function suggestMixLift(
 
   const maxActiveGain = Math.max(...active.map((t) => t.gain));
   const maxActiveDb = linearToDb(maxActiveGain);
-  if (!Number.isFinite(maxActiveDb) || maxActiveDb >= -2.0) return null;
+  if (!Number.isFinite(maxActiveDb) || maxActiveDb >= MIX_LIFT_TARGET_PEAK_DB - 2.0) return null;
 
-  const faderHeadroomDb = Math.max(0, -maxActiveDb);
+  const faderHeadroomDb = Math.max(0, MIX_LIFT_TARGET_PEAK_DB - maxActiveDb);
   const rawLift = Math.min(adj.autoGainDb, faderHeadroomDb);
   if (rawLift < 2.0) return null;
 
-  const liftDb = Math.round(rawLift * 10) / 10;
+  // Redondeo hacia abajo a 0,1 dB para garantizar que ninguna pista supere −6,0 dB.
+  const liftDb = Math.floor(rawLift * 10) / 10;
+  const preview: MixLiftTrackPreview[] = active
+    .map((t) => {
+      const beforeDb = linearToDb(t.gain);
+      return {
+        trackId: t.id,
+        name: t.name,
+        beforeDb,
+        afterDb: beforeDb + liftDb,
+      };
+    })
+    .sort((a, b) => b.beforeDb - a.beforeDb);
+
   return {
     liftDb,
     maxActiveDb,
+    targetPeakDb: MIX_LIFT_TARGET_PEAK_DB,
     remainingAutoDb: Math.max(0, adj.autoGainDb - liftDb),
+    preview,
+  };
+}
+
+/** Captura solo las ganancias de las pistas activas y la medida previa para poder deshacer en un clic. */
+export function captureMixLiftUndo(song: SongProject, liftDb: number): MixLiftUndo {
+  const gainsById: Record<string, number> = {};
+  for (const t of song.tracks) {
+    if (isLiftableMusicTrack(t)) gainsById[t.id] = t.gain;
+  }
+  return {
+    gainsById,
+    loudness: song.loudness ? { ...song.loudness } : undefined,
+    liftDb,
+  };
+}
+
+/** Restaura exactamente las ganancias guardadas antes de una subida proporcional. */
+export function restoreMixLiftUndo(song: SongProject, undo: MixLiftUndo): SongProject {
+  const tracks = song.tracks.map((t) =>
+    Object.prototype.hasOwnProperty.call(undo.gainsById, t.id)
+      ? { ...t, gain: undo.gainsById[t.id] }
+      : t
+  );
+  return {
+    ...song,
+    tracks,
+    ...(undo.loudness ? { loudness: { ...undo.loudness } } : {}),
   };
 }
 
 /**
- * Sube proporcionalmente todas las pistas activas de música en `liftDb` (tope `0,0 dB`),
- * sin tocar Click, Guía, pistas en `Int.` ni pistas silenciadas.
+ * Sube proporcionalmente todas las pistas activas de música en `liftDb` (sin pasar ninguna de `−6,0 dB`
+ * y sin recortar una sola pista: si alguna no cabe, se sube menos a todas).
+ * Click, Guía, pistas en `Int.` y pistas silenciadas no se tocan nunca.
  * Además desplaza la medida en caché en el mismo monto para que `autoLevelGain` baje al instante
- * (evita un salto brusco de volumen mientras Rust confirma el cálculo exacto en segundo plano).
+ * (evita saltos bruscos de volumen mientras Rust reconfirma el cálculo exacto en segundo plano).
  */
 export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
   if (!Number.isFinite(liftDb) || liftDb <= 0) return song;
@@ -352,16 +419,17 @@ export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
   if (active.length === 0) return song;
 
   const maxActiveGain = Math.max(...active.map((t) => t.gain));
-  const maxSafeLiftDb = Math.max(0, -linearToDb(maxActiveGain));
+  const maxSafeLiftDb = Math.max(0, MIX_LIFT_TARGET_PEAK_DB - linearToDb(maxActiveGain));
   const appliedDb = Math.min(liftDb, maxSafeLiftDb);
   if (appliedDb < 0.05) return song;
 
   const factor = dbToLinear(appliedDb);
+  const maxGain = dbToLinear(MIX_LIFT_TARGET_PEAK_DB);
   const tracks = song.tracks.map((t) => {
     if (!isLiftableMusicTrack(t)) return t;
     return {
       ...t,
-      gain: Number(clamp(t.gain * factor, 0, 1.0).toFixed(4)),
+      gain: Number(clamp(t.gain * factor, 0, maxGain).toFixed(4)),
     };
   });
 
