@@ -157,7 +157,10 @@ export default function App() {
   }, [projects]);
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean((window as any).__TAURI__);
-  const { outputLevelSettings, updateOutputLevel } = useOutputLevel(currentProject);
+  const { outputLevelSettings, isRecalculating, recalculateSetlist, updateOutputLevel } = useOutputLevel(
+    currentProject,
+    transport.isPlaying
+  );
   const [isOutputLevelOpen, setIsOutputLevelOpen] = useState(false);
   const {
     isDeviceDisconnected,
@@ -858,6 +861,8 @@ export default function App() {
           settings={outputLevelSettings}
           setlistQueue={setlistQueue}
           onChange={updateOutputLevel}
+          isRecalculating={isRecalculating}
+          onRecalculate={recalculateSetlist}
         />
       )}
 

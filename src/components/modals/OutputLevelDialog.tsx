@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Gauge, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Gauge, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { SongProject } from '../../types/project';
 import { isPadOnlySong } from '../../utils/padSong';
 import {
@@ -21,6 +21,8 @@ interface OutputLevelDialogProps {
   settings: OutputLevelSettings;
   setlistQueue: SongProject[];
   onChange: (next: OutputLevelSettings) => void;
+  isRecalculating?: boolean;
+  onRecalculate?: () => void;
 }
 
 /**
@@ -33,9 +35,17 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
   settings,
   setlistQueue,
   onChange,
+  isRecalculating = false,
+  onRecalculate,
 }) => {
   const activePreset = matchOutputLevelPreset(settings);
   const [showAdvanced, setShowAdvanced] = useState(activePreset === 'custom');
+
+  // Al abrir el diálogo, refresca la medida de cualquier canción cuya mezcla haya cambiado.
+  useEffect(() => {
+    onRecalculate?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const rows = useMemo(
     () =>
@@ -150,9 +160,23 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             <span className="text-xs font-medium text-neutral-200">
               Qué pasará con tu Setlist ({rows.length})
             </span>
-            <span className="inline-flex items-center gap-1 text-[11px] text-neutral-400">
-              <ShieldCheck size={12} aria-hidden="true" /> Click, Guía y Monitor intactos
-            </span>
+            <div className="flex items-center gap-2.5">
+              {onRecalculate && (
+                <button
+                  type="button"
+                  onClick={onRecalculate}
+                  disabled={isRecalculating}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lt-accent)] hover:underline disabled:opacity-60 cursor-pointer"
+                  title="Volver a medir el volumen usando tus faders y mutes actuales"
+                >
+                  <RefreshCw size={11} className={isRecalculating ? 'animate-spin' : ''} aria-hidden="true" />
+                  <span>{isRecalculating ? 'Calculando…' : 'Recalcular'}</span>
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1 text-[11px] text-neutral-400">
+                <ShieldCheck size={12} aria-hidden="true" /> Click, Guía y Monitor intactos
+              </span>
+            </div>
           </div>
           {rows.length === 0 ? (
             <p className="text-xs text-neutral-400">Añade canciones al Setlist para ver cómo quedará cada una.</p>
