@@ -1,14 +1,17 @@
-import React, { useMemo } from 'react';
-import { Gauge, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Gauge, ShieldCheck } from 'lucide-react';
 import type { SongProject } from '../../types/project';
 import { isPadOnlySong } from '../../utils/padSong';
 import {
   CEILING_DB_OPTIONS,
   FLOOR_DB_OPTIONS,
   MAX_BOOST_DB_OPTIONS,
+  OUTPUT_LEVEL_PRESETS,
   computeSongLevelAdjustment,
   formatPlainDb,
+  matchOutputLevelPreset,
   sanitizeOutputLevelSettings,
+  type OutputLevelPreset,
   type OutputLevelSettings,
 } from '../../utils/outputLevelPolicy';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/Dialog';
@@ -21,8 +24,9 @@ interface OutputLevelDialogProps {
 }
 
 /**
- * Diálogo compacto para configurar la «Ventana de salida» (piso y techo en dB)
- * del Setlist y En vivo. Lenguaje 100 % no técnico: solo volumen, piso, techo y dB.
+ * Diálogo sencillo para emparejar el volumen de salida del Setlist y En vivo.
+ * Pensado para cualquier operador: 3 presets claros (Suave / Normal / Fuerte),
+ * ajuste fino opcional en dB (cerrado por defecto) y vista previa en español cotidiano.
  */
 export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
   onClose,
@@ -30,6 +34,9 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
   setlistQueue,
   onChange,
 }) => {
+  const activePreset = matchOutputLevelPreset(settings);
+  const [showAdvanced, setShowAdvanced] = useState(activePreset === 'custom');
+
   const rows = useMemo(
     () =>
       setlistQueue.map((song) => ({
@@ -44,182 +51,245 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
     onChange(sanitizeOutputLevelSettings({ ...settings, ...partial }));
   };
 
+  const applyPreset = (preset: OutputLevelPreset) => {
+    onChange(
+      sanitizeOutputLevelSettings({
+        ...settings,
+        enabled: true,
+        floorDb: preset.floorDb,
+        ceilingDb: preset.ceilingDb,
+        maxBoostDb: preset.maxBoostDb,
+      })
+    );
+  };
+
   return (
-    <Dialog label="Nivel de salida del Setlist" onClose={onClose} size="md" dismissOnBackdrop>
+    <Dialog label="Emparejar volumen del Setlist" onClose={onClose} size="md" dismissOnBackdrop>
       <DialogHeader
-        title="Nivel de salida del Setlist"
-        description="Mantiene todas las canciones dentro del mismo rango de volumen en tu consola, sin afectar click, guía ni auriculares."
+        title="Emparejar volumen del Setlist"
+        description="Sube las canciones bajitas y frena las muy fuertes para que entren parejas a tu consola. No cambia click, guía ni auriculares."
         icon={Gauge}
         onClose={onClose}
       />
       <DialogBody>
-        <div className="space-y-4">
-          {/* Interruptor principal */}
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-studio-line bg-neutral-950/60 px-3.5 py-2.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-sm font-medium text-neutral-100">
-                <Gauge size={15} className={settings.enabled ? 'text-emerald-400' : 'text-neutral-500'} />
-                <span>Activar piso y techo automático</span>
-              </div>
-              <p className="mt-0.5 text-xs text-neutral-400">
-                Ajuste fijo por canción (0 % CPU extra) + protección suave en tiempo real para la música.
-              </p>
+        {/* Interruptor principal */}
+        <div
+          className="lt-choice"
+          data-selected={settings.enabled || undefined}
+          onClick={() => patch({ enabled: !settings.enabled })}
+          role="switch"
+          aria-checked={settings.enabled}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              patch({ enabled: !settings.enabled });
+            }
+          }}
+        >
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-neutral-100">
+              {settings.enabled ? 'Activado' : 'Activar emparejado automático'}
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.enabled}
-              onClick={() => patch({ enabled: !settings.enabled })}
-              className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors ${
-                settings.enabled
-                  ? 'border-emerald-500/70 bg-emerald-600'
-                  : 'border-neutral-700 bg-neutral-800'
+            <p className="text-xs text-neutral-400">
+              {settings.enabled
+                ? 'Las canciones se ajustan solas al cambiar de tema.'
+                : 'Apagado: cada canción suena a su volumen original.'}
+            </p>
+          </div>
+          <span
+            aria-hidden="true"
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+              settings.enabled
+                ? 'border-[var(--lt-accent)] bg-[var(--lt-accent)]'
+                : 'border-neutral-600 bg-neutral-800'
+            }`}
+          >
+            <span
+              className={`block h-4 w-4 rounded-full shadow transition-transform ${
+                settings.enabled ? 'translate-x-5.5 bg-[#0b2b27]' : 'translate-x-0.5 bg-neutral-300'
               }`}
-            >
-              <span
-                className={`block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
-                  settings.enabled ? 'translate-x-5' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+            />
+          </span>
+        </div>
+
+        {/* 3 opciones claras para cualquier persona */}
+        <div className={settings.enabled ? '' : 'opacity-60'}>
+          <div className="mb-1.5 flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-neutral-200">Elige qué tan fuerte quieres la salida</span>
+            {activePreset === 'custom' && (
+              <span className="text-xs text-amber-300">Personalizado</span>
+            )}
           </div>
-
-          {/* Controles de piso, techo y subida máxima */}
-          <div className={`space-y-3 transition-opacity ${settings.enabled ? 'opacity-100' : 'opacity-60'}`}>
-            <div>
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-neutral-200">Piso (volumen mínimo)</span>
-                <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.floorDb, { decimals: 0 })}</span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {FLOOR_DB_OPTIONS.map((db) => {
-                  const active = Math.round(settings.floorDb) === db;
-                  return (
-                    <button
-                      key={db}
-                      type="button"
-                      onClick={() => patch({ floorDb: db })}
-                      className={`lt-control px-2.5 py-1 text-xs font-mono ${
-                        active ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-200' : ''
-                      }`}
-                    >
-                      {formatPlainDb(db, { decimals: 0 })}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-1 text-xs text-neutral-500">
-                Si una canción suena más baja que esto, se sube automáticamente (sin distorsionar).
-              </p>
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-neutral-200">Techo (máximo permitido)</span>
-                <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.ceilingDb, { decimals: 0 })}</span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {CEILING_DB_OPTIONS.map((db) => {
-                  const active = Math.round(settings.ceilingDb) === db;
-                  return (
-                    <button
-                      key={db}
-                      type="button"
-                      onClick={() => patch({ ceilingDb: db })}
-                      className={`lt-control px-2.5 py-1 text-xs font-mono ${
-                        active ? 'border-amber-500/70 bg-amber-500/15 text-amber-200' : ''
-                      }`}
-                    >
-                      {formatPlainDb(db, { decimals: 0 })}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-1 text-xs text-neutral-500">
-                Ninguna salida de música pasará de aquí, aunque actives más pistas en vivo.
-              </p>
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-neutral-200">Subida automática máxima</span>
-                <span className="text-xs font-mono text-neutral-400">
-                  {formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {MAX_BOOST_DB_OPTIONS.map((db) => {
-                  const active = Math.round(settings.maxBoostDb) === db;
-                  return (
-                    <button
-                      key={db}
-                      type="button"
-                      onClick={() => patch({ maxBoostDb: db })}
-                      className={`lt-control px-2.5 py-1 text-xs font-mono ${
-                        active ? 'border-sky-500/70 bg-sky-500/15 text-sky-200' : ''
-                      }`}
-                    >
-                      {formatPlainDb(db, { signed: true, decimals: 0 })}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          <div className="grid grid-cols-3 gap-2">
+            {OUTPUT_LEVEL_PRESETS.map((preset) => {
+              const selected = settings.enabled && activePreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={selected}
+                  data-selected={selected || undefined}
+                  onClick={() => applyPreset(preset)}
+                  className="lt-choice flex-col items-start gap-1 text-left"
+                >
+                  <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-neutral-100">
+                    <span>{preset.label}</span>
+                    {selected && <Check size={14} className="shrink-0 text-[var(--lt-accent)]" aria-hidden="true" />}
+                  </span>
+                  <span className="text-[11px] leading-snug text-neutral-400">{preset.hint}</span>
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          {/* Vista previa del Setlist actual */}
-          <div className="rounded-lg border border-studio-line bg-neutral-950/40 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-neutral-300">
-                Vista previa del Setlist ({rows.length})
-              </span>
-              <span className="inline-flex items-center gap-1 text-xs text-neutral-500">
-                <ShieldCheck size={12} /> Click, Guía y Monitor intactos
-              </span>
-            </div>
-            {rows.length === 0 ? (
-              <p className="text-xs text-neutral-500">Añade canciones al Setlist para ver el ajuste de cada una.</p>
-            ) : (
-              <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
-                {rows.map(({ song, padOnly, adj }) => (
+        {/* Vista previa en lenguaje humano */}
+        <div className="lt-facts">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-neutral-200">
+              Qué pasará con tu Setlist ({rows.length})
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] text-neutral-400">
+              <ShieldCheck size={12} aria-hidden="true" /> Click, Guía y Monitor intactos
+            </span>
+          </div>
+          {rows.length === 0 ? (
+            <p className="text-xs text-neutral-400">Añade canciones al Setlist para ver cómo quedará cada una.</p>
+          ) : (
+            <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+              {rows.map(({ song, padOnly, adj }) => {
+                const detail = padOnly
+                  ? 'Solo se protege del máximo'
+                  : adj.status === 'boost' && adj.limitedByCeiling
+                    ? 'Tope seguro para no distorsionar'
+                    : adj.status === 'boost' && adj.limitedByMaxBoost
+                      ? 'Límite seguro de subida'
+                      : adj.status === 'limited'
+                        ? 'Cerca del límite para no distorsionar'
+                        : adj.status === 'cut'
+                          ? 'Se baja para proteger tu consola'
+                          : null;
+                return (
                   <div
                     key={song.id}
                     title={adj.summary}
-                    className="flex items-center justify-between gap-2 rounded-md border border-studio-line/60 bg-neutral-900/50 px-2.5 py-1.5 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-2.5 py-2 text-xs"
                   >
-                    <span className="min-w-0 flex-1 truncate text-neutral-200">{song.title}</span>
-                    {padOnly ? (
-                      <span className="shrink-0 font-mono text-neutral-500">Pad · solo techo</span>
-                    ) : adj.measuredDb === null ? (
-                      <span className="shrink-0 font-mono text-neutral-500">Sin medir · solo techo</span>
-                    ) : (
-                      <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                        <span className="text-neutral-500">{formatPlainDb(adj.measuredDb)}</span>
-                        <span className="text-neutral-600">→</span>
-                        <span
-                          className={
-                            adj.status === 'boost'
-                              ? 'text-emerald-300'
-                              : adj.status === 'cut'
-                                ? 'text-amber-300'
-                                : adj.status === 'limited'
-                                  ? 'text-amber-200'
-                                  : 'text-neutral-300'
-                          }
-                        >
-                          {adj.label}
-                        </span>
-                      </span>
-                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-neutral-100">{song.title}</div>
+                      {detail && <div className="truncate text-[11px] text-neutral-400">{detail}</div>}
+                    </div>
+                    <span
+                      className={`shrink-0 font-semibold tabular-nums ${
+                        padOnly || adj.status === 'unmeasured' || adj.status === 'off'
+                          ? 'text-neutral-400'
+                          : adj.status === 'boost'
+                            ? 'text-[var(--lt-accent)]'
+                            : adj.status === 'cut' || adj.status === 'limited'
+                              ? 'text-[var(--lt-solo)]'
+                              : 'text-neutral-200'
+                      }`}
+                    >
+                      {padOnly ? 'Pad · protegido' : adj.label}
+                    </span>
                   </div>
-                ))}
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Ajuste fino opcional en dB (cerrado por defecto) */}
+        <div className="border-t border-[var(--lt-line)] pt-2.5">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            aria-expanded={showAdvanced}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-300 hover:text-neutral-100 cursor-pointer"
+          >
+            {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <span>Ajuste fino (dB)</span>
+          </button>
+
+          {showAdvanced && (
+            <div className="mt-3 space-y-3">
+              <div>
+                <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-neutral-200">Piso (volumen mínimo)</span>
+                  <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.floorDb, { decimals: 0 })}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {FLOOR_DB_OPTIONS.map((db) => (
+                    <button
+                      key={db}
+                      type="button"
+                      aria-pressed={Math.round(settings.floorDb) === db}
+                      onClick={() => patch({ floorDb: db })}
+                      className="lt-control font-mono"
+                    >
+                      {formatPlainDb(db, { decimals: 0 })}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-neutral-400">
+                  Más cerca de 0 dB = sube más las canciones suaves.
+                </p>
               </div>
-            )}
-          </div>
+
+              <div>
+                <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-neutral-200">Techo (máximo permitido)</span>
+                  <span className="text-xs font-mono text-neutral-400">{formatPlainDb(settings.ceilingDb, { decimals: 0 })}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {CEILING_DB_OPTIONS.map((db) => (
+                    <button
+                      key={db}
+                      type="button"
+                      aria-pressed={Math.round(settings.ceilingDb) === db}
+                      onClick={() => patch({ ceilingDb: db })}
+                      className="lt-control font-mono"
+                    >
+                      {formatPlainDb(db, { decimals: 0 })}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-neutral-400">
+                  Ninguna salida de música pasará de este límite.
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-medium text-neutral-200">Subida automática máxima</span>
+                  <span className="text-xs font-mono text-neutral-400">
+                    {formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {MAX_BOOST_DB_OPTIONS.map((db) => (
+                    <button
+                      key={db}
+                      type="button"
+                      aria-pressed={Math.round(settings.maxBoostDb) === db}
+                      onClick={() => patch({ maxBoostDb: db })}
+                      className="lt-control font-mono"
+                    >
+                      {formatPlainDb(db, { signed: true, decimals: 0 })}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-neutral-400">
+                  Evita subir ruido de fondo si una canción es muy bajita.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </DialogBody>
       <DialogFooter>
-        <button type="button" className="lt-btn-primary" onClick={onClose} data-autofocus>
+        <button type="button" className="lt-control lt-btn-primary" onClick={onClose} data-autofocus>
           Listo
         </button>
       </DialogFooter>

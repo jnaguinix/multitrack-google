@@ -31,10 +31,62 @@ export interface OutputLevelSettings {
 
 export const DEFAULT_OUTPUT_LEVEL_SETTINGS: OutputLevelSettings = {
   enabled: false,
-  floorDb: -18,
+  floorDb: -16,
   ceilingDb: -3,
   maxBoostDb: 9,
 };
+
+export type OutputLevelPresetId = 'soft' | 'normal' | 'strong';
+
+export interface OutputLevelPreset {
+  id: OutputLevelPresetId;
+  label: string;
+  hint: string;
+  recommended?: boolean;
+  floorDb: number;
+  ceilingDb: number;
+  maxBoostDb: number;
+}
+
+export const OUTPUT_LEVEL_PRESETS: readonly OutputLevelPreset[] = [
+  {
+    id: 'soft',
+    label: 'Suave',
+    hint: 'Más margen para consolas sensibles',
+    floorDb: -20,
+    ceilingDb: -6,
+    maxBoostDb: 9,
+  },
+  {
+    id: 'normal',
+    label: 'Normal',
+    hint: 'Recomendado para culto en vivo',
+    recommended: true,
+    floorDb: -16,
+    ceilingDb: -3,
+    maxBoostDb: 9,
+  },
+  {
+    id: 'strong',
+    label: 'Fuerte',
+    hint: 'Más presencia y volumen',
+    floorDb: -14,
+    ceilingDb: -1,
+    maxBoostDb: 9,
+  },
+];
+
+/** Devuelve qué preset coincide con los valores actuales, o `'custom'` si se ajustó a mano. */
+export function matchOutputLevelPreset(raw: OutputLevelSettings): OutputLevelPresetId | 'custom' {
+  const s = sanitizeOutputLevelSettings(raw);
+  const found = OUTPUT_LEVEL_PRESETS.find(
+    (p) =>
+      Math.round(s.floorDb) === p.floorDb &&
+      Math.round(s.ceilingDb) === p.ceilingDb &&
+      Math.round(s.maxBoostDb) === p.maxBoostDb
+  );
+  return found ? found.id : 'custom';
+}
 
 export type OutputLevelStatus = 'off' | 'unmeasured' | 'ok' | 'boost' | 'cut' | 'limited';
 
@@ -101,10 +153,15 @@ export function formatPlainDb(value: number, options?: { signed?: boolean; decim
 
 /** Texto compacto para el botón de la cabecera de Setlist y En vivo. */
 export function formatWindowBadge(settings: OutputLevelSettings): string {
-  if (!settings.enabled) return 'Salida fija: OFF';
+  if (!settings.enabled) return 'Volumen: OFF';
+  const presetId = matchOutputLevelPreset(settings);
+  if (presetId !== 'custom') {
+    const preset = OUTPUT_LEVEL_PRESETS.find((p) => p.id === presetId)!;
+    return `Volumen: ${preset.label}`;
+  }
   const f = formatPlainDb(settings.floorDb, { decimals: 0, unit: false });
   const c = formatPlainDb(settings.ceilingDb, { decimals: 0, unit: false });
-  return `Salida: ${f} / ${c} dB`;
+  return `Volumen: ${f} / ${c} dB`;
 }
 
 /**
@@ -134,8 +191,8 @@ export function computeSongLevelAdjustment(
       resultPeakDb: measuredPeakDb,
       limitedByCeiling: false,
       limitedByMaxBoost: false,
-      label: 'Desactivado',
-      summary: 'Nivel automático apagado: suena como la mezcla original.',
+      label: 'Sin cambio',
+      summary: 'Emparejado apagado: suena como la mezcla original.',
     };
   }
 
@@ -150,8 +207,8 @@ export function computeSongLevelAdjustment(
       resultPeakDb: measuredPeakDb,
       limitedByCeiling: false,
       limitedByMaxBoost: false,
-      label: 'Solo techo',
-      summary: 'Canción aún sin medir: se protege con el techo en tiempo real.',
+      label: 'Solo límite',
+      summary: 'Aún sin medir: queda protegida del máximo igualmente.',
     };
   }
 
@@ -159,15 +216,15 @@ export function computeSongLevelAdjustment(
   let status: OutputLevelStatus = 'ok';
   let limitedByCeiling = false;
   let limitedByMaxBoost = false;
-  let label = 'En rango';
-  let summary = 'Ya está dentro del piso y el techo elegidos.';
+  let label = 'Ya está pareja';
+  let summary = 'Ya suena dentro del rango elegido.';
 
   if (measuredPeakDb !== null && measuredPeakDb > settings.ceilingDb + 0.05) {
     autoGainDb = settings.ceilingDb - measuredPeakDb;
     status = 'cut';
     limitedByCeiling = true;
-    label = formatPlainDb(autoGainDb);
-    summary = `Se baja ${formatPlainDb(Math.abs(autoGainDb))} para no pasar del techo de ${formatPlainDb(settings.ceilingDb)}.`;
+    label = `Baja ${formatPlainDb(autoGainDb)}`;
+    summary = 'Venía demasiado fuerte; se baja para proteger la consola.';
   } else if (measuredDb < settings.floorDb - 0.05) {
     const needed = settings.floorDb - measuredDb;
     const headroom = measuredPeakDb !== null ? Math.max(0, settings.ceilingDb - measuredPeakDb) : Infinity;
@@ -179,18 +236,18 @@ export function computeSongLevelAdjustment(
 
     if (applied >= 0.05) {
       status = 'boost';
-      label = formatPlainDb(applied, { signed: true });
+      label = `Sube ${formatPlainDb(applied, { signed: true })}`;
       if (limitedByCeiling) {
-        summary = `Se sube ${label} (tope por techo de ${formatPlainDb(settings.ceilingDb)} para evitar distorsión).`;
+        summary = 'Cerca del límite: se sube solo esto para no distorsionar.';
       } else if (limitedByMaxBoost) {
-        summary = `Se sube ${label} (límite máximo de subida automática).`;
+        summary = 'Tope seguro: no se sube más para evitar ruido.';
       } else {
-        summary = `Se sube ${label} para alcanzar el piso de ${formatPlainDb(settings.floorDb)}.`;
+        summary = 'Se sube para que suene parejo al resto.';
       }
     } else {
       status = 'limited';
-      label = 'Tope techo';
-      summary = `No se sube más porque sus golpes fuertes ya están cerca del techo de ${formatPlainDb(settings.ceilingDb)}.`;
+      label = 'Sin subida';
+      summary = 'Ya tiene golpes fuertes cerca del límite; no se sube para no distorsionar.';
     }
   }
 

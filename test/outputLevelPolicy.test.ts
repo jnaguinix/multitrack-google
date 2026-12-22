@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
+  OUTPUT_LEVEL_PRESETS,
   computeSongLevelAdjustment,
   effectiveMasterGain,
   formatPlainDb,
   formatWindowBadge,
+  matchOutputLevelPreset,
   sanitizeOutputLevelSettings,
   type OutputLevelSettings,
 } from '../src/utils/outputLevelPolicy';
@@ -48,7 +50,7 @@ function assertNoJargon(text: string) {
   assert.equal(adj.autoGainLinear, 1);
   assert.equal(effectiveMasterGain(s, DEFAULT_OUTPUT_LEVEL_SETTINGS), 1);
   assertNoJargon(adj.summary);
-  assert.equal(formatWindowBadge(DEFAULT_OUTPUT_LEVEL_SETTINGS), 'Salida fija: OFF');
+  assert.equal(formatWindowBadge(DEFAULT_OUTPUT_LEVEL_SETTINGS), 'Volumen: OFF');
 }
 
 // 2. Canción dentro de rango: 0 dB
@@ -56,7 +58,7 @@ function assertNoJargon(text: string) {
   const adj = computeSongLevelAdjustment(songWith(-15, -5), active);
   assert.equal(adj.status, 'ok');
   assert.equal(adj.autoGainDb, 0);
-  assert.equal(adj.label, 'En rango');
+  assert.equal(adj.label, 'Ya está pareja');
   assertNoJargon(adj.summary);
 }
 
@@ -106,7 +108,7 @@ function assertNoJargon(text: string) {
   const adj = computeSongLevelAdjustment({ loudness: undefined }, active);
   assert.equal(adj.status, 'unmeasured');
   assert.equal(adj.autoGainDb, 0);
-  assert.equal(adj.label, 'Solo techo');
+  assert.equal(adj.label, 'Solo límite');
   assertNoJargon(adj.summary);
 }
 
@@ -130,7 +132,11 @@ function assertNoJargon(text: string) {
 // 10. Formato en español sin siglas
 assert.equal(formatPlainDb(-18, { decimals: 0 }), '−18 dB');
 assert.equal(formatPlainDb(2.44, { signed: true }), '+2,4 dB');
-assert.equal(formatWindowBadge(active), 'Salida: −18 / −3 dB');
+assert.equal(formatWindowBadge(active), 'Volumen: −18 / −3 dB');
+assert.equal(matchOutputLevelPreset({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 9 }), 'normal');
+assert.equal(formatWindowBadge({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 9 }), 'Volumen: Normal');
+assert.equal(matchOutputLevelPreset(active), 'custom');
+assert.equal(OUTPUT_LEVEL_PRESETS.length, 3);
 assertNoJargon(formatWindowBadge(active));
 
 console.log('outputLevelPolicy: OK (10 casos)');
