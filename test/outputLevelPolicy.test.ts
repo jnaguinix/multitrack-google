@@ -5,6 +5,7 @@ import {
   OUTPUT_LEVEL_PRESETS,
   applyMixLiftDb,
   captureMixLiftUndo,
+  computeLiveUpwardTrimAutoGain,
   computeSongLevelAdjustment,
   dbToLinear,
   effectiveMasterGain,
@@ -276,4 +277,32 @@ assertNoJargon(formatWindowBadge(active));
   }
 }
 
-console.log('outputLevelPolicy: OK (13 casos)');
+// 14. Recorte instantáneo de `autoLevelGain` al subir faders en vivo (evita sobrecargar un +23 dB)
+{
+  const baseTracks = [
+    { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: dbToLinear(-20), pan: 0, muted: false, soloed: false },
+    { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: dbToLinear(-20), pan: 0, muted: false, soloed: false },
+    { id: 'c1', name: 'Click', role: 'click', bus: 'cue', gain: 1.0, pan: 0, muted: false, soloed: false },
+  ] as unknown as SongProject['tracks'];
+  const baseAuto = dbToLinear(23); // +23 dB (~14.1x)
+
+  // Subir ambos faders +20 dB (de −20 a 0 dB): el aumento automático baja de +23 dB a ~+3 dB al instante.
+  const allUp = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, gain: 1.0 }));
+  const trimmedAll = computeLiveUpwardTrimAutoGain(baseTracks, allUp, baseAuto);
+  assert.ok(Math.abs(linearToDb(trimmedAll) - 3.0) < 0.2, `esperaba ~+3 dB, obtuve ${linearToDb(trimmedAll)}`);
+
+  // Subir solo Piano +15 dB: recorta parcialmente para no estallar el techo, pero Piano sigue destacando.
+  const pianoUp = baseTracks.map((t) => (t.id === 't1' ? { ...t, gain: dbToLinear(-5) } : t));
+  const trimmedOne = computeLiveUpwardTrimAutoGain(baseTracks, pianoUp, baseAuto);
+  assert.ok(trimmedOne < baseAuto && trimmedOne > 1.0, `esperaba recorte parcial, obtuve ${trimmedOne}`);
+
+  // Bajar o mutear pistas: NUNCA sube el automático en vivo (respeta matices y mutes).
+  const oneMuted = baseTracks.map((t) => (t.id === 't1' ? { ...t, muted: true } : t));
+  assert.equal(computeLiveUpwardTrimAutoGain(baseTracks, oneMuted, baseAuto), baseAuto);
+
+  // Subir Click no afecta la música.
+  const clickUp = baseTracks.map((t) => (t.id === 'c1' ? { ...t, gain: 2.0 } : t));
+  assert.equal(computeLiveUpwardTrimAutoGain(baseTracks, clickUp, baseAuto), baseAuto);
+}
+
+console.log('outputLevelPolicy: OK (14 casos)');

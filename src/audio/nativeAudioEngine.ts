@@ -19,6 +19,7 @@ import { NativeCacheManager, type CacheStatus, type NativeImportProgress } from 
 import { INITIAL_NATIVE_TRANSPORT, snapshotToTransport } from './nativeTransport';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
+  computeLiveUpwardTrimAutoGain,
   computeSongLevelAdjustment,
   sanitizeOutputLevelSettings,
   type OutputLevelSettings,
@@ -92,6 +93,13 @@ export class NativeAudioEngine {
   private outputLevelSettings: OutputLevelSettings = DEFAULT_OUTPUT_LEVEL_SETTINGS;
   /** Factor automático congelado mientras suena una canción si llega una medición tardía de fondo. */
   private frozenAutoGain: { projectId: string; linear: number } | null = null;
+  /** Referencia de pistas al empezar a sonar: permite recortar `autoLevelGain` al instante si se suben faders en vivo. */
+  private livePlayBaseline: {
+    projectId: string;
+    baseAutoLinear: number;
+    baseTracks: TrackChannel[];
+    trimmedAutoLinear: number;
+  } | null = null;
   private deferredLoudnessProject: { projectId: string; loudness: SongProject['loudness'] } | null = null;
   /** Envío ordenado, por diferencias y autocorregido de los controles de la mezcla (ver `controlSync.ts`). */
   private readonly controlSync = new ControlSync({
@@ -393,6 +401,7 @@ export class NativeAudioEngine {
       return;
     }
     try {
+      this.captureLivePlayBaseline(this.currentProject);
       await invoke('audio_play');
       this.refreshStateNow();
     } catch (err: any) {
@@ -547,8 +556,29 @@ export class NativeAudioEngine {
     while (this.pendingStop) await this.pendingStop;
   }
 
+  private captureLivePlayBaseline(project: SongProject | null): void {
+    if (!project || !this.outputLevelSettings.enabled || isPadOnlySong(project)) {
+      this.livePlayBaseline = null;
+      return;
+    }
+    const baseAutoLinear = computeSongLevelAdjustment(project, this.outputLevelSettings).autoGainLinear;
+    if (baseAutoLinear <= 1.01) {
+      this.livePlayBaseline = null;
+      return;
+    }
+    this.livePlayBaseline = {
+      projectId: project.id,
+      baseAutoLinear,
+      baseTracks: project.tracks.map((t) => ({ ...t })),
+      trimmedAutoLinear: baseAutoLinear,
+    };
+  }
+
   private resolveAutoLevelGain(project: SongProject): number {
     if (!this.outputLevelSettings.enabled) return 1.0;
+    if (this.livePlayBaseline && this.livePlayBaseline.projectId === project.id) {
+      return this.livePlayBaseline.trimmedAutoLinear;
+    }
     if (this.frozenAutoGain && this.frozenAutoGain.projectId === project.id) {
       return this.frozenAutoGain.linear;
     }
@@ -556,10 +586,18 @@ export class NativeAudioEngine {
   }
 
   private flushDeferredLoudness(): void {
+    this.livePlayBaseline = null;
     const deferred = this.deferredLoudnessProject;
     if (!deferred || !this.currentProject || this.currentProject.id !== deferred.projectId) {
       this.deferredLoudnessProject = null;
       this.frozenAutoGain = null;
+      if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
+        this.controlSync.enqueue({
+          key: 'master',
+          cmd: 'audio_set_master_gains',
+          args: { autoLevelGain: this.resolveAutoLevelGain(this.currentProject) },
+        });
+      }
       return;
     }
     this.deferredLoudnessProject = null;
@@ -581,7 +619,11 @@ export class NativeAudioEngine {
   public setOutputLevelSettings(settings: OutputLevelSettings): void {
     this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
     this.frozenAutoGain = null;
+    this.livePlayBaseline = null;
     this.deferredLoudnessProject = null;
+    if (this.currentTransport.isPlaying) {
+      this.captureLivePlayBaseline(this.currentProject);
+    }
     this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
     if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
       this.controlSync.enqueue({
@@ -630,7 +672,40 @@ export class NativeAudioEngine {
    */
   public applyProjectChange(prev: SongProject, next: SongProject): ControlOp[] {
     this.currentProject = next;
-    return this.controlSync.applyChange(prev, next);
+    let trimmedAutoToSend: number | null = null;
+    // Si estamos reproduciendo con aumento automático (> 0 dB) y el operador sube uno o más faders,
+    // recortamos `autoLevelGain` proporcionalmente al instante para evitar sobrecargar el techo.
+    if (
+      this.currentTransport.isPlaying &&
+      this.outputLevelSettings.enabled &&
+      this.loadedProjectId === next.id &&
+      !isPadOnlySong(next)
+    ) {
+      if (!this.livePlayBaseline || this.livePlayBaseline.projectId !== next.id) {
+        this.captureLivePlayBaseline(prev);
+      }
+      if (this.livePlayBaseline && this.livePlayBaseline.projectId === next.id) {
+        const prevTrimmed = this.livePlayBaseline.trimmedAutoLinear;
+        const nextTrimmed = computeLiveUpwardTrimAutoGain(
+          this.livePlayBaseline.baseTracks,
+          next.tracks,
+          this.livePlayBaseline.baseAutoLinear
+        );
+        if (Math.abs(prevTrimmed - nextTrimmed) > 1e-4) {
+          this.livePlayBaseline.trimmedAutoLinear = nextTrimmed;
+          trimmedAutoToSend = nextTrimmed;
+        }
+      }
+    }
+    const ops = this.controlSync.applyChange(prev, next);
+    if (trimmedAutoToSend !== null) {
+      this.controlSync.enqueue({
+        key: 'master',
+        cmd: 'audio_set_master_gains',
+        args: { autoLevelGain: trimmedAutoToSend },
+      });
+    }
+    return ops;
   }
 
   /**

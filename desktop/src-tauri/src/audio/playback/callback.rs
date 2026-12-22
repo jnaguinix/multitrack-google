@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::audio::instrument_routing::{CategoryRouteTable, CategoryRoutingSlot, RouteCategory};
 use crate::audio::metronome::MetronomeEngine;
 use crate::audio::output::AudioStreamStats;
-use crate::audio::output_ceiling::{soft_limit_music, MusicCeilingSlot};
+use crate::audio::output_ceiling::{soft_limit_music, MusicCeilingSlot, MusicPeakLimiter};
 use crate::audio::pad::{PadControl, PadSynth};
 use crate::audio::pad_packs::PadPackBridge;
 use crate::audio::routing::{music_mono, soft_limit, RoutingSlot, LIMITER_KNEE, MAX_OUTPUTS};
@@ -116,6 +116,8 @@ pub struct BlockMixer {
     smooth_auto_level: f32,
     /// Techo de música suavizado (evita clics al activar o bajar el techo mientras suena).
     smooth_ceiling: f32,
+    /// Limitador de pico limpio (envolvente) para evitar distorsión áspera ante sobrecargas en vivo.
+    music_limiter: MusicPeakLimiter,
 }
 
 /// Guarda `value` en `slot` si es menor (mínimo atómico sin bloqueos).
@@ -174,6 +176,7 @@ impl BlockMixer {
             smooth_monitor: f32::NAN,
             smooth_auto_level: f32::NAN,
             smooth_ceiling: f32::NAN,
+            music_limiter: MusicPeakLimiter::new(),
         }
     }
 
@@ -204,6 +207,7 @@ impl BlockMixer {
             smooth_monitor,
             smooth_auto_level,
             smooth_ceiling,
+            music_limiter,
         } = self;
 
         let t0 = Instant::now();
@@ -216,6 +220,7 @@ impl BlockMixer {
 
         if !s.is_playing.load(Ordering::Relaxed) {
             if !pad_synth.has_active_tail() {
+                music_limiter.reset();
                 data.fill(0.0);
                 return;
             }
@@ -688,6 +693,10 @@ impl BlockMixer {
         *smooth_ceiling = smooth_toward(ceiling0, ceiling_target, alpha);
         let ceiling_active = music_ceiling.is_some() || ceiling0 < 0.999 || *smooth_ceiling < 0.999;
         let d_ceiling = (*smooth_ceiling - ceiling0) * inv_frames;
+        let lim_release = MusicPeakLimiter::release_coeff(sample_rate);
+        if !ceiling_active {
+            music_limiter.reset();
+        }
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
         let (mut mk_l, mut mk_r, mut ck, mut ok_l, mut ok_r) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -739,10 +748,12 @@ impl BlockMixer {
                         .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
                 }
                 if ceiling_active {
-                    // Techo suave solo en las salidas de música, antes de sumar Click, Guía y Monitor.
+                    // Limitador limpio de envolvente + techo suave solo en música (antes de Click, Guía y Monitor).
                     let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
+                    let frame_peak = frame.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
+                    let lim_g = music_limiter.gain_for_frame(frame_peak, ceiling_g, lim_release);
                     for v in frame.iter_mut() {
-                        *v = soft_limit_music(*v, ceiling_g);
+                        *v = soft_limit_music(*v * lim_g, ceiling_g);
                     }
                 }
                 cat_route.dest(RouteCategory::Click).accumulate_mono(click_src, frame);
@@ -751,7 +762,8 @@ impl BlockMixer {
             } else {
                 let (lm_l, lm_r) = if ceiling_active {
                     let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
-                    (soft_limit_music(m_l, ceiling_g), soft_limit_music(m_r, ceiling_g))
+                    let lim_g = music_limiter.gain_for_frame(m_l.abs().max(m_r.abs()), ceiling_g, lim_release);
+                    (soft_limit_music(m_l * lim_g, ceiling_g), soft_limit_music(m_r * lim_g, ceiling_g))
                 } else {
                     (m_l, m_r)
                 };

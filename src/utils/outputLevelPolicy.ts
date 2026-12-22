@@ -468,3 +468,33 @@ export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
     ...(loudness ? { loudness } : {}),
   };
 }
+
+/**
+ * Recorte inmediato (sin leer disco) de `autoLevelGain` cuando el usuario **sube** uno o más
+ * faders de música en vivo mientras la canción tiene un aumento automático activo (`baseAutoLinear > 1`).
+ *
+ * - Evita que subir un instrumento encima de un `+23 dB` sature el techo o «estalle» el sonido.
+ * - Solo reduce el aumento automático si la energía de los faders activos **crece**; nunca lo sube
+ *   al bajar o mutear pistas (para no pelear con el operador ni aplastar los matices).
+ * - Nunca baja de `1.0` (`0 dB`) ni supera `baseAutoLinear`.
+ */
+export function computeLiveUpwardTrimAutoGain(
+  baseTracks: readonly SongProject['tracks'][number][],
+  nowTracks: readonly SongProject['tracks'][number][],
+  baseAutoLinear: number
+): number {
+  if (!Number.isFinite(baseAutoLinear) || baseAutoLinear <= 1.01) return Math.max(0.01, baseAutoLinear || 1.0);
+  let baseEnergy = 0;
+  for (const t of baseTracks) {
+    if (isLiftableMusicTrack(t)) baseEnergy += t.gain * t.gain;
+  }
+  let nowEnergy = 0;
+  for (const t of nowTracks) {
+    if (isLiftableMusicTrack(t)) nowEnergy += t.gain * t.gain;
+  }
+  if (baseEnergy <= 1e-8 || nowEnergy <= baseEnergy * 1.02) {
+    return baseAutoLinear;
+  }
+  const energyRatio = Math.sqrt(nowEnergy / baseEnergy);
+  return clamp(baseAutoLinear / energyRatio, 1.0, baseAutoLinear);
+}
