@@ -25,9 +25,9 @@ use crate::audio::cache::{get_track_pcm_path, read_track_metadata};
 use crate::audio::playback::{apply_pan, pan_law, TrackBus};
 use crate::library::{self, LibrarySong};
 
-/// Versión del método de medida. v3 añade energía y pico normalizados por pista (`track_stats`)
-/// para que la compensación inmediata al mover faders en vivo coincida con el recálculo exacto al parar.
-pub const LOUDNESS_REFERENCE_VERSION: u32 = 3;
+/// Versión del método de medida. v4 guarda `track_stats` para TODAS las pistas de música (incluidas
+/// las silenciadas o a ganancia 0) para que subirlas en vivo no produzca saltos de escala.
+pub const LOUDNESS_REFERENCE_VERSION: u32 = 4;
 
 /// Fotogramas que se leen y miden por vuelta (2 s a 48 kHz): reduce llamadas a disco manteniendo respuesta rápida al dar Play.
 const CHUNK_FRAMES: usize = 96_000;
@@ -193,6 +193,7 @@ struct OpenTrack {
     frames: u64,
     mono: bool,
     split: bool,
+    active: bool,
     gain: f32,
     pan: f32,
     hp_l: f32,
@@ -217,19 +218,22 @@ pub fn analyze_reference_mix(
     let signature = signature(base_dir, project_id, sample_rate, specs)?;
 
     let mut tracks = Vec::with_capacity(specs.len());
+    let mut active_count: u32 = 0;
     for spec in specs {
-        if spec.muted || spec.monitor_only || spec.gain <= 0.0 {
-            continue;
-        }
+        let active = !spec.muted && !spec.monitor_only && spec.gain > 0.0;
         let meta = read_track_metadata(base_dir, project_id, sample_rate, &spec.track_id)?;
         let path = get_track_pcm_path(base_dir, project_id, sample_rate, &spec.track_id);
         let file = File::open(&path).map_err(|e| format!("no se pudo abrir {}: {e}", path.display()))?;
+        if active {
+            active_count += 1;
+        }
         tracks.push(OpenTrack {
             track_id: spec.track_id.clone(),
             file,
             frames: meta.frame_count,
             mono: meta.channels == 1,
             split: spec.split,
+            active,
             gain: spec.gain,
             pan: spec.pan,
             hp_l: 0.0,
@@ -240,7 +244,7 @@ pub fn analyze_reference_mix(
             unit_peak: 0.0,
         });
     }
-    if tracks.is_empty() {
+    if active_count == 0 {
         return Ok(SongLoudness {
             integrated_lufs: None,
             loudness_range_lu: None,
@@ -254,7 +258,7 @@ pub fn analyze_reference_mix(
             track_stats: BTreeMap::new(),
         });
     }
-    let total_frames = tracks.iter().map(|t| t.frames).max().unwrap_or(0);
+    let total_frames = tracks.iter().filter(|t| t.active).map(|t| t.frames).max().unwrap_or(0);
 
     // Solo sonoridad integrada + pico de muestra (evita el sobremuestreo 4× de TRUE_PEAK y LRA, ~10× más rápido).
     let mode = Mode::I | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
@@ -278,9 +282,10 @@ pub fn analyze_reference_mix(
             if position >= track.frames {
                 continue;
             }
-            // Mismo reparto y ley de paneo que el callback del motor, usando la ganancia y paneo reales.
-            let law = pan_law(track.pan, track.gain);
-            let inv_g = 1.0 / track.gain.max(1e-6);
+            // Ley de paneo unitaria (para `track_stats`) y con ganancia real (solo pistas activas en la mezcla).
+            let unit_law = pan_law(track.pan, 1.0);
+            let gain = track.gain;
+            let active = track.active;
             let take = ((track.frames - position) as usize).min(n);
             let bytes_per_frame = if track.mono { 2 } else { 4 };
             let wanted = take * bytes_per_frame;
@@ -296,11 +301,11 @@ pub fn analyze_reference_mix(
                         f32::from(i16::from_le_bytes([raw[f * 4 + 2], raw[f * 4 + 3]])) / 32768.0,
                     )
                 };
-                let (ml, mr) = if track.split { apply_pan(r, r, law) } else { apply_pan(l, r, law) };
-                mix_l[f] += ml;
-                mix_r[f] += mr;
-                let ul = ml * inv_g;
-                let ur = mr * inv_g;
+                let (ul, ur) = if track.split { apply_pan(r, r, unit_law) } else { apply_pan(l, r, unit_law) };
+                if active {
+                    mix_l[f] += ul * gain;
+                    mix_r[f] += ur * gain;
+                }
                 track.unit_peak = track.unit_peak.max(ul.abs().max(ur.abs()));
                 track.hp_l = hp_a * (track.hp_l + ul - track.prev_l);
                 track.hp_r = hp_a * (track.hp_r + ur - track.prev_r);
@@ -338,7 +343,7 @@ pub fn analyze_reference_mix(
         true_peak_dbtp: peak_db,
         sample_peak_dbfs: peak_db,
         duration_sec: total_frames as f64 / f64::from(sample_rate.max(1)),
-        tracks_measured: tracks.len() as u32,
+        tracks_measured: active_count,
         signature,
         reference_version: LOUDNESS_REFERENCE_VERSION,
         analyzed_at: library::current_timestamp_ms(),

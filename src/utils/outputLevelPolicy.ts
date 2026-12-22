@@ -500,15 +500,30 @@ export function computeMixDelta(
   nowTracks: readonly SongProject['tracks'][number][],
   trackStats?: Record<string, TrackLoudnessStat>
 ): { avgDeltaDb: number; peakDeltaDb: number } | null {
+  // Si existen `trackStats` pero falta alguna pista concreta, usar la mediana en la misma escala
+  // (en vez de mezclar `peaks²` ~0,1 con `rmsPower` ~0,0005, que inflaba una pista sin dato ×200).
+  const statValues = trackStats
+    ? Object.values(trackStats).filter((s) => finite(s.rmsPower) && s.rmsPower > 0 && finite(s.peak) && s.peak > 0)
+    : [];
+  const hasStats = statValues.length > 0;
+  const fallbackPower = hasStats
+    ? statValues.map((s) => s.rmsPower).sort((a, b) => a - b)[Math.floor(statValues.length / 2)]
+    : null;
+  const fallbackPeak = hasStats
+    ? statValues.map((s) => s.peak).sort((a, b) => a - b)[Math.floor(statValues.length / 2)]
+    : null;
+
   const powerWeight = (t: SongProject['tracks'][number]): number => {
     const stat = trackStats?.[t.id];
     if (stat && finite(stat.rmsPower) && stat.rmsPower > 0) return stat.rmsPower;
+    if (fallbackPower !== null) return fallbackPower;
     const w = trackPeakWeight(t);
     return w * w;
   };
   const peakWeight = (t: SongProject['tracks'][number]): number => {
     const stat = trackStats?.[t.id];
     if (stat && finite(stat.peak) && stat.peak > 0) return stat.peak;
+    if (fallbackPeak !== null) return fallbackPeak;
     return trackPeakWeight(t);
   };
 

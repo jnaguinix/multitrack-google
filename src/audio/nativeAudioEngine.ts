@@ -92,8 +92,6 @@ const meterNow = (): number =>
 export class NativeAudioEngine {
   private currentProject: SongProject | null = null;
   private outputLevelSettings: OutputLevelSettings = DEFAULT_OUTPUT_LEVEL_SETTINGS;
-  /** Factor automático congelado mientras suena una canción si llega una medición tardía de fondo. */
-  private frozenAutoGain: { projectId: string; linear: number } | null = null;
   /**
    * Referencia de pistas con la que se calculó la medida `song.loudness` vigente.
    * Permite compensar al instante (en ambos sentidos, subir y bajar) al mover faders sin parar la canción,
@@ -588,9 +586,6 @@ export class NativeAudioEngine {
 
   private resolveAutoLevelGain(project: SongProject): number {
     if (!this.outputLevelSettings.enabled) return 1.0;
-    if (this.frozenAutoGain && this.frozenAutoGain.projectId === project.id) {
-      return this.frozenAutoGain.linear;
-    }
     if (
       this.liveMixBaseline &&
       this.liveMixBaseline.projectId === project.id &&
@@ -606,13 +601,11 @@ export class NativeAudioEngine {
     const activeSettings = settingsOverride ? sanitizeOutputLevelSettings(settingsOverride) : this.outputLevelSettings;
     if (!activeSettings.enabled || isPadOnlySong(project)) return 0;
     const linear =
-      this.frozenAutoGain && this.frozenAutoGain.projectId === project.id
-        ? this.frozenAutoGain.linear
-        : this.liveMixBaseline &&
-            this.liveMixBaseline.projectId === project.id &&
-            this.liveMixBaseline.loudnessKey === this.loudnessKeyOf(project)
-          ? computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, activeSettings).autoGainLinear
-          : computeSongLevelAdjustment(project, activeSettings).autoGainLinear;
+      this.liveMixBaseline &&
+      this.liveMixBaseline.projectId === project.id &&
+      this.liveMixBaseline.loudnessKey === this.loudnessKeyOf(project)
+        ? computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, activeSettings).autoGainLinear
+        : computeSongLevelAdjustment(project, activeSettings).autoGainLinear;
     const db = linearToDb(linear);
     return Number.isFinite(db) && Math.abs(db) >= 0.05 ? db : 0;
   }
@@ -621,11 +614,9 @@ export class NativeAudioEngine {
     const deferred = this.deferredLoudnessProject;
     if (!deferred || !this.currentProject || this.currentProject.id !== deferred.projectId) {
       this.deferredLoudnessProject = null;
-      this.frozenAutoGain = null;
       return;
     }
     this.deferredLoudnessProject = null;
-    this.frozenAutoGain = null;
     this.currentProject = { ...this.currentProject, loudness: deferred.loudness };
     this.ensureLiveMixBaseline(this.currentProject, true);
     if (this.loadedProjectId === this.currentProject.id) {
@@ -643,7 +634,6 @@ export class NativeAudioEngine {
    */
   public setOutputLevelSettings(settings: OutputLevelSettings): void {
     this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
-    this.frozenAutoGain = null;
     this.deferredLoudnessProject = null;
     this.ensureLiveMixBaseline(this.currentProject);
     this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
@@ -658,19 +648,15 @@ export class NativeAudioEngine {
 
   /**
    * Actualiza solo la medida de sonoridad llegada en segundo plano (`audio://loudness`).
-   * Si la canción ya está sonando, difiere el cambio hasta pausa/stop para evitar saltos mid-canción.
+   * Si la canción ya está sonando, difiere el cambio hasta pausa/stop SIN bloquear `liveMixBaseline`
+   * (así mover faders en vivo sigue compensando al instante).
    */
   public notifyLoudnessUpdated(projectId: string, loudness: SongProject['loudness']): void {
     if (!this.currentProject || this.currentProject.id !== projectId) return;
     if (this.currentTransport.isPlaying && this.loadedProjectId === projectId) {
-      if (!this.frozenAutoGain) {
-        const prevLinear = this.resolveAutoLevelGain(this.currentProject);
-        this.frozenAutoGain = { projectId, linear: prevLinear };
-      }
       this.deferredLoudnessProject = { projectId, loudness };
       return;
     }
-    this.frozenAutoGain = null;
     this.deferredLoudnessProject = null;
     this.currentProject = { ...this.currentProject, loudness };
     this.ensureLiveMixBaseline(this.currentProject, true);

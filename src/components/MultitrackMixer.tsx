@@ -17,7 +17,6 @@ import { SongMapStrip } from './SongMapStrip';
 import {
   formatPlainDb,
   formatWindowBadge,
-  linearToDb,
   type OutputLevelSettings,
 } from '../utils/outputLevelPolicy';
 import {
@@ -170,19 +169,10 @@ const FaderLevelMeters: React.FC<{ live: boolean; levelsOf: (m: MetersSnapshot) 
   );
 };
 
-/** Hoja reactiva de 20 fps para mostrar en Main cuánto compensa el nivelador automático en vivo (sin re-renderizar Mezcla). */
-const MainAutoBadge: React.FC<{ live: boolean; enabled: boolean; staticDb: number }> = ({
-  live,
-  enabled,
-  staticDb,
-}) => {
-  const meters = useLiveMeters(live && enabled);
+/** Indicador síncrono en Main L/R de la compensación automática vigente (misma fuente que el motor y el botón superior). */
+const MainAutoBadge: React.FC<{ enabled: boolean; autoDb: number }> = ({ enabled, autoDb }) => {
   if (!enabled) return null;
-  const liveDb =
-    live && typeof meters.autoLevelGain === 'number' && meters.autoLevelGain > 0
-      ? linearToDb(meters.autoLevelGain)
-      : staticDb;
-  const rounded = Math.abs(liveDb) < 0.05 ? 0 : liveDb;
+  const rounded = Math.abs(autoDb) < 0.05 ? 0 : autoDb;
   return (
     <div
       className="text-xs font-mono tabular-nums text-[var(--lt-accent)] leading-none"
@@ -702,9 +692,8 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
             <div className="lt-name">Main L/R</div>
             <div className="lt-sub">Salida principal</div>
             <MainAutoBadge
-              live={live}
               enabled={Boolean(outputLevelSettings?.enabled && !padOnly)}
-              staticDb={effectiveAutoDb}
+              autoDb={effectiveAutoDb}
             />
 
             <StudioFader
