@@ -18,6 +18,7 @@ import { useNativeCacheBanner } from './hooks/useNativeCacheBanner';
 import { useSetlistCaching } from './hooks/useSetlistCaching';
 import { useLoudnessAnalysis } from './hooks/useLoudnessAnalysis';
 import { useOutputLevel } from './hooks/useOutputLevel';
+import { applyMixLiftDb, formatPlainDb } from './utils/outputLevelPolicy';
 import { useProjectActivation } from './hooks/useProjectActivation';
 import { useAlwaysMountedSong } from './hooks/useAlwaysMountedSong';
 import { useProjectPersistence } from './hooks/useProjectPersistence';
@@ -292,6 +293,32 @@ export default function App() {
       handleLoadProjectImmediately(first.id, false);
     }
   };
+
+  // Sube proporcionalmente los faders de música de una canción (hasta 0 dB) desde «Emparejar volumen».
+  const handleBoostSongMix = useCallback(
+    (songId: string, liftDb: number) => {
+      if (currentProjectRef.current?.id === songId) {
+        if (transport.isPlaying) {
+          showToast('Pausa la canción antes de subir los faders.');
+          return;
+        }
+        updateCurrentProject((prev) => applyMixLiftDb(prev, liftDb));
+      } else {
+        const existing = projectsRef.current.find((p) => p.id === songId);
+        if (!existing) return;
+        const next = applyMixLiftDb(existing, liftDb);
+        if (next === existing) return;
+        setProjects((list) => {
+          const updated = list.map((p) => (p.id === songId ? next : p));
+          projectsRef.current = updated;
+          return updated;
+        });
+        void projectSaves.saveNow(next);
+      }
+      showToast(`Mezcla subida ${formatPlainDb(liftDb, { signed: true })} (Click, Guía y Monitor intactos).`);
+    },
+    [transport.isPlaying, updateCurrentProject, showToast]
+  );
 
   const { handleInstantImportFiles, handleImportNative } = useImportFlow({
     projects,
@@ -863,6 +890,8 @@ export default function App() {
           onChange={updateOutputLevel}
           isRecalculating={isRecalculating}
           onRecalculate={recalculateSetlist}
+          onBoostSongMix={handleBoostSongMix}
+          playingSongId={transport.isPlaying ? currentProject?.id ?? null : null}
         />
       )}
 

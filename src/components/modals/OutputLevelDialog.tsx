@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Gauge, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Gauge, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { SongProject } from '../../types/project';
 import { isPadOnlySong } from '../../utils/padSong';
 import {
@@ -11,6 +11,7 @@ import {
   formatPlainDb,
   matchOutputLevelPreset,
   sanitizeOutputLevelSettings,
+  suggestMixLift,
   type OutputLevelPreset,
   type OutputLevelSettings,
 } from '../../utils/outputLevelPolicy';
@@ -23,6 +24,8 @@ interface OutputLevelDialogProps {
   onChange: (next: OutputLevelSettings) => void;
   isRecalculating?: boolean;
   onRecalculate?: () => void;
+  onBoostSongMix?: (songId: string, liftDb: number) => void;
+  playingSongId?: string | null;
 }
 
 /**
@@ -37,6 +40,8 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
   onChange,
   isRecalculating = false,
   onRecalculate,
+  onBoostSongMix,
+  playingSongId = null,
 }) => {
   const activePreset = matchOutputLevelPreset(settings);
   const [showAdvanced, setShowAdvanced] = useState(activePreset === 'custom');
@@ -49,11 +54,15 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
 
   const rows = useMemo(
     () =>
-      setlistQueue.map((song) => ({
-        song,
-        padOnly: isPadOnlySong(song),
-        adj: computeSongLevelAdjustment(song, settings),
-      })),
+      setlistQueue.map((song) => {
+        const padOnly = isPadOnlySong(song);
+        return {
+          song,
+          padOnly,
+          adj: computeSongLevelAdjustment(song, settings),
+          mixLift: padOnly ? null : suggestMixLift(song, settings),
+        };
+      }),
     [setlistQueue, settings]
   );
 
@@ -182,7 +191,8 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             <p className="text-xs text-[var(--lt-mut)]">Añade canciones al Setlist para ver cómo quedará cada una.</p>
           ) : (
             <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
-              {rows.map(({ song, padOnly, adj }) => {
+              {rows.map(({ song, padOnly, adj, mixLift }) => {
+                const isSongPlaying = playingSongId === song.id;
                 const rangeText =
                   !padOnly && adj.measuredDb !== null && adj.resultDb !== null
                     ? `de ${formatPlainDb(adj.measuredDb)} → queda en ${formatPlainDb(adj.resultDb)}`
@@ -193,27 +203,30 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                     : 0;
                 const note = padOnly
                   ? 'Solo se protege del máximo'
-                  : adj.status === 'boost' && adj.limitedByMaxBoost && shortfall >= 0.1
-                    ? `Tope en ${formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })} · faltan ${formatPlainDb(shortfall, { signed: true })} para llegar al piso`
-                    : adj.status === 'boost' && adj.limitedByCeiling
-                      ? 'Se ajusta al máximo seguro sin distorsionar'
-                      : adj.status === 'boost' && adj.autoGainDb > 12
-                        ? 'Subida alta: puede notarse ruido de fondo de las grabaciones'
-                        : adj.status === 'limited'
-                          ? 'Cerca del límite para no distorsionar'
-                          : adj.status === 'cut'
-                            ? 'Se baja para proteger tu consola'
-                            : null;
+                  : mixLift
+                    ? 'Sus faders están bajos; súbelos para evitar saltos al desmutear'
+                    : adj.status === 'boost' && adj.limitedByMaxBoost && shortfall >= 0.1
+                      ? `Tope en ${formatPlainDb(settings.maxBoostDb, { signed: true, decimals: 0 })} · faltan ${formatPlainDb(shortfall, { signed: true })} para llegar al piso`
+                      : adj.status === 'boost' && adj.limitedByCeiling
+                        ? 'Se ajusta al máximo seguro sin distorsionar'
+                        : adj.status === 'boost' && adj.autoGainDb > 12
+                          ? 'Subida alta: puede notarse ruido de fondo de las grabaciones'
+                          : adj.status === 'limited'
+                            ? 'Cerca del límite para no distorsionar'
+                            : adj.status === 'cut'
+                              ? 'Se baja para proteger tu consola'
+                              : null;
                 const noteIsWarn =
                   !padOnly &&
-                  ((adj.status === 'boost' && (adj.autoGainDb > 12 || adj.limitedByMaxBoost)) ||
+                  (Boolean(mixLift) ||
+                    (adj.status === 'boost' && (adj.autoGainDb > 12 || adj.limitedByMaxBoost)) ||
                     adj.status === 'cut' ||
                     adj.status === 'limited');
                 return (
                   <div
                     key={song.id}
                     title={adj.summary}
-                    className="flex flex-col gap-0.5 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-3 py-2 text-xs"
+                    className="flex flex-col gap-1 rounded-md border border-[var(--lt-line)] bg-[var(--lt-bg)]/50 px-3 py-2 text-xs"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <span className="truncate font-medium text-[var(--lt-text)]">{song.title}</span>
@@ -243,6 +256,28 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
                             {note}
                           </span>
                         )}
+                      </div>
+                    )}
+                    {mixLift && onBoostSongMix && (
+                      <div className="flex items-center justify-end pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isSongPlaying}
+                          onClick={() => onBoostSongMix(song.id, mixLift.liftDb)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--lt-accent)]/50 bg-[var(--lt-accent)]/10 px-2 py-1 text-xs font-medium text-[var(--lt-accent)] hover:bg-[var(--lt-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                          title={
+                            isSongPlaying
+                              ? 'Pausa la canción antes de subir los faders'
+                              : 'Sube todos los faders activos de música hasta 0 dB manteniendo su balance exacto (Click, Guía y Monitor intactos)'
+                          }
+                        >
+                          <ArrowUpRight size={13} aria-hidden="true" />
+                          <span>
+                            {isSongPlaying
+                              ? 'Pausa para subir mezcla'
+                              : `Subir mezcla ${formatPlainDb(mixLift.liftDb, { signed: true })}`}
+                          </span>
+                        </button>
                       </div>
                     )}
                   </div>
