@@ -68,14 +68,22 @@ export function useOutputLevel(currentProject: SongProject | null) {
     };
   }, []);
 
-  // Reenvía los ajustes al adaptador cuando cambian los valores o la medida de la canción actual.
-  const currentId = currentProject?.id ?? null;
-  const currentSignature = currentProject?.loudness?.signature ?? '';
-  const currentAnalyzedAt = currentProject?.loudness?.analyzedAt ?? 0;
+  // Reenvía ajustes explícitos al adaptador (nunca pisa `currentProject` ni su fader manual).
   useEffect(() => {
-    nativeAudioEngine.setOutputLevelSettings(settings, currentProject);
+    nativeAudioEngine.setOutputLevelSettings(settings);
+  }, [settings]);
+
+  // Si llega una nueva medición en segundo plano para la canción actual, la aplica sin pisar faders
+  // y la pospone si la canción ya está reproduciendo.
+  const currentId = currentProject?.id ?? null;
+  const currentLoudness = currentProject?.loudness;
+  const currentSignature = currentLoudness?.signature ?? '';
+  const currentAnalyzedAt = currentLoudness?.analyzedAt ?? 0;
+  useEffect(() => {
+    if (!currentId || !currentLoudness) return;
+    nativeAudioEngine.notifyLoudnessUpdated(currentId, currentLoudness);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, currentId, currentSignature, currentAnalyzedAt]);
+  }, [currentId, currentSignature, currentAnalyzedAt]);
 
   const updateOutputLevel = useCallback(async (next: OutputLevelSettings) => {
     const clean = sanitizeOutputLevelSettings(next);

@@ -111,6 +111,8 @@ pub struct BlockMixer {
     smooth_master: f32,
     smooth_cue: f32,
     smooth_monitor: f32,
+    /// Techo de música suavizado (evita clics al activar o bajar el techo mientras suena).
+    smooth_ceiling: f32,
 }
 
 /// Guarda `value` en `slot` si es menor (mínimo atómico sin bloqueos).
@@ -167,6 +169,7 @@ impl BlockMixer {
             smooth_master: f32::NAN,
             smooth_cue: f32::NAN,
             smooth_monitor: f32::NAN,
+            smooth_ceiling: f32::NAN,
         }
     }
 
@@ -195,6 +198,7 @@ impl BlockMixer {
             smooth_master,
             smooth_cue,
             smooth_monitor,
+            smooth_ceiling,
         } = self;
 
         let t0 = Instant::now();
@@ -261,6 +265,11 @@ impl BlockMixer {
                 CategoryRouteTable::silent(0)
             };
             let music_ceiling = s.music_ceiling.load();
+            let ceiling_target = music_ceiling.unwrap_or(1.0).clamp(0.05, 1.0);
+            let ceiling0 = if smooth_ceiling.is_finite() { *smooth_ceiling } else { ceiling_target };
+            *smooth_ceiling = smooth_toward(ceiling0, ceiling_target, alpha);
+            let ceiling_active = music_ceiling.is_some() || ceiling0 < 0.999 || *smooth_ceiling < 0.999;
+            let d_ceiling = (*smooth_ceiling - ceiling0) * inv_frames;
             let route = s.routing.load();
             let (mut mk_l, mut mk_r, mut ok_l, mut ok_r, mut mon_pk) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let mut out_pk = [0.0f32; MAX_OUTPUT_METERS];
@@ -269,6 +278,7 @@ impl BlockMixer {
                 let t = (f + 1) as f32;
                 let master_g = master0 + d_master * t;
                 let monitor_g = monitor0 + d_monitor * t;
+                let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
                 let m_l = main_l[f] * master_g;
                 let m_r = main_r[f] * master_g;
                 let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
@@ -276,16 +286,17 @@ impl BlockMixer {
                 if use_cat {
                     frame.fill(0.0);
                     cat_route.dest(RouteCategory::Pad).accumulate_stereo(m_l, m_r, frame);
-                    if let Some(ceiling) = music_ceiling {
+                    if ceiling_active {
                         for v in frame.iter_mut() {
-                            *v = soft_limit_music(*v, ceiling);
+                            *v = soft_limit_music(*v, ceiling_g);
                         }
                     }
                     cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
                 } else {
-                    let (lm_l, lm_r) = match music_ceiling {
-                        Some(ceiling) => (soft_limit_music(m_l, ceiling), soft_limit_music(m_r, ceiling)),
-                        None => (m_l, m_r),
+                    let (lm_l, lm_r) = if ceiling_active {
+                        (soft_limit_music(m_l, ceiling_g), soft_limit_music(m_r, ceiling_g))
+                    } else {
+                        (m_l, m_r)
                     };
                     let src = [lm_l, lm_r, music_mono(lm_l, lm_r), 0.0, 0.0, monitor_src];
                     route.mix_frame(&src, frame);
@@ -656,6 +667,11 @@ impl BlockMixer {
         // Matriz de ruteo heredada (si no está activo el ruteo modular por categoría).
         let route = s.routing.load();
         let music_ceiling = s.music_ceiling.load();
+        let ceiling_target = music_ceiling.unwrap_or(1.0).clamp(0.05, 1.0);
+        let ceiling0 = if smooth_ceiling.is_finite() { *smooth_ceiling } else { ceiling_target };
+        *smooth_ceiling = smooth_toward(ceiling0, ceiling_target, alpha);
+        let ceiling_active = music_ceiling.is_some() || ceiling0 < 0.999 || *smooth_ceiling < 0.999;
+        let d_ceiling = (*smooth_ceiling - ceiling0) * inv_frames;
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
         let (mut mk_l, mut mk_r, mut ck, mut ok_l, mut ok_r) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -702,19 +718,22 @@ impl BlockMixer {
                         .dest(RouteCategory::Pad)
                         .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
                 }
-                if let Some(ceiling) = music_ceiling {
+                if ceiling_active {
                     // Techo suave solo en las salidas de música, antes de sumar Click, Guía y Monitor.
+                    let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
                     for v in frame.iter_mut() {
-                        *v = soft_limit_music(*v, ceiling);
+                        *v = soft_limit_music(*v, ceiling_g);
                     }
                 }
                 cat_route.dest(RouteCategory::Click).accumulate_mono(click_src, frame);
                 cat_route.dest(RouteCategory::Guia).accumulate_mono(guide_src, frame);
                 cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
             } else {
-                let (lm_l, lm_r) = match music_ceiling {
-                    Some(ceiling) => (soft_limit_music(m_l, ceiling), soft_limit_music(m_r, ceiling)),
-                    None => (m_l, m_r),
+                let (lm_l, lm_r) = if ceiling_active {
+                    let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
+                    (soft_limit_music(m_l, ceiling_g), soft_limit_music(m_r, ceiling_g))
+                } else {
+                    (m_l, m_r)
                 };
                 let src = [lm_l, lm_r, music_mono(lm_l, lm_r), click_src, guide_src, monitor_src];
                 route.mix_frame(&src, frame);

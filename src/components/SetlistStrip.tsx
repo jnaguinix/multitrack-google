@@ -19,7 +19,7 @@ import { getSongWaveformPeaks } from '../utils/songWaveform';
 import { isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex, subdivisionBadge } from '../utils/padSong';
 import { resolveTransition, TRANSITION_LABELS } from '../utils/setlistTransition';
 import { describeLoudness, setlistReferenceLufs } from '../utils/loudness';
-import { computeSongLevelAdjustment, type OutputLevelSettings } from '../utils/outputLevelPolicy';
+import { computeSongLevelAdjustment, effectiveMasterGain, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 import { formatMmSs } from './TransportDeck';
 import { MenuItem, MenuLabel, MenuSeparator, PopoverMenu } from './ui/Menu';
 
@@ -118,9 +118,17 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
 }) => {
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
 
-  // Sonoridad de cada canción frente a la mediana del setlist (lo que suena: referencia medida + volumen master).
-  const loudnessReference = useMemo(() => setlistReferenceLufs(songs), [songs]);
-  const loudnessOf = (song: SongProject) => describeLoudness(song, loudnessReference);
+  // Sonoridad de cada canción frente a la mediana del setlist. Cuando la Ventana de salida está activa,
+  // se evalúa con el nivel ya ajustado para no mostrar alertas contradictorias («Más suave» + «Auto +6 dB»).
+  const effectiveSongs = useMemo(
+    () =>
+      outputLevelSettings?.enabled
+        ? songs.map((s) => ({ ...s, masterGain: effectiveMasterGain(s, outputLevelSettings) }))
+        : songs,
+    [songs, outputLevelSettings]
+  );
+  const loudnessReference = useMemo(() => setlistReferenceLufs(effectiveSongs), [effectiveSongs]);
+  const loudnessOf = (idx: number) => describeLoudness(effectiveSongs[idx], loudnessReference);
 
   return (
     <div className="lt-strip-row" role="group" aria-label="Canciones del setlist">
@@ -132,7 +140,7 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
         const hasOwnTransition = Boolean(song.transitionToNext);
         const padOnly = isPadOnlySong(song);
         const durSec = songDuration(song);
-        const loudness = loudnessOf(song);
+        const loudness = loudnessOf(idx);
         const levelAdj =
           outputLevelSettings?.enabled && !padOnly
             ? computeSongLevelAdjustment(song, outputLevelSettings)
