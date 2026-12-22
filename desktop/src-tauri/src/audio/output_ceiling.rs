@@ -119,10 +119,124 @@ pub fn soft_limit_music(x: f32, ceiling_linear: f32) -> f32 {
     limited.copysign(x)
 }
 
+/// Ganancia mínima (−18 dB) y máxima (+18 dB) del nivelador suave en tiempo real.
+const LIVE_MIN_GAIN: f32 = 0.125;
+const LIVE_MAX_GAIN: f32 = 8.0;
+/// Umbral de silencio (~−46 dB de potencia estéreo) por debajo del cual el nivelador no sube ruido.
+const LIVE_GATE_POWER: f32 = 3.0e-5;
+
+#[inline]
+pub fn db_to_stereo_power(db: f32) -> f32 {
+    // ITU-R BS.1770: LUFS ≈ -0.691 + 10·log10(L² + R²).
+    10.0f32.powf((db + 0.691) / 10.0)
+}
+
+#[inline]
+fn time_alpha(dt_sec: f32, tau_sec: f32) -> f32 {
+    if tau_sec <= 0.0 || dt_sec <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - (-dt_sec / tau_sec).exp()).clamp(0.0, 1.0)
+}
+
+/// Nivelador automático suave en tiempo real para las salidas de música (post-mezcla, antes del techo).
+///
+/// Corre dentro del callback de audio: cero asignaciones, cero bloqueos y ~12 operaciones por bloque.
+/// - Mide la potencia estéreo de la suma de pistas de música (sin Click, Guía ni Monitor).
+/// - Compuerta en −46 dB para no inflar silencios, pausas ni intros muy suaves.
+/// - Ataque rápido (~0,35 s) al subir faders y recuperación suave (~0,90 s) al bajarlos.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveMusicLeveler {
+    env_power: f32,
+    gain: f32,
+}
+
+impl Default for LiveMusicLeveler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveMusicLeveler {
+    pub fn new() -> Self {
+        Self {
+            env_power: 0.0,
+            gain: 1.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.env_power = 0.0;
+        self.gain = 1.0;
+    }
+
+    /// Avanza el nivelador un bloque y devuelve `(ganancia_inicio, ganancia_fin)` para rampa lineal sin clics.
+    pub fn advance_block(
+        &mut self,
+        block_power: f32,
+        block_peak: f32,
+        frames: usize,
+        sample_rate: u32,
+        config: Option<(f32, f32)>,
+    ) -> (f32, f32) {
+        let g0 = self.gain;
+        let dt = frames as f32 / sample_rate.max(1) as f32;
+        let Some((ceiling_lin, target_power)) = config else {
+            // Apagado: volver suavemente a 1.0 sin clic.
+            let a = time_alpha(dt, 0.25);
+            self.env_power = 0.0;
+            self.gain = g0 + (1.0 - g0) * a;
+            if (self.gain - 1.0).abs() < 1e-4 {
+                self.gain = 1.0;
+            }
+            return (g0, self.gain);
+        };
+
+        let safe_power = if block_power.is_finite() && block_power > 0.0 { block_power } else { 0.0 };
+        let safe_peak = if block_peak.is_finite() && block_peak > 0.0 { block_peak } else { 0.0 };
+
+        // Ventana RMS suave (~250 ms).
+        let rms_alpha = time_alpha(dt, 0.25);
+        self.env_power = if self.env_power <= 0.0 {
+            safe_power
+        } else {
+            self.env_power + (safe_power - self.env_power) * rms_alpha
+        };
+
+        let target_gain = if self.env_power > LIVE_GATE_POWER && target_power > 0.0 {
+            let mut desired = (target_power / self.env_power).sqrt().clamp(LIVE_MIN_GAIN, LIVE_MAX_GAIN);
+            // No empujar innecesariamente los picos muy por encima del techo suave.
+            if safe_peak > 1e-5 {
+                let peak_cap = (ceiling_lin * 1.15 / safe_peak).clamp(LIVE_MIN_GAIN, LIVE_MAX_GAIN);
+                if desired > peak_cap {
+                    desired = peak_cap;
+                }
+            }
+            desired
+        } else {
+            // Silencio o pausa: volver muy despacio hacia 1.0 sin bombear ruido de fondo.
+            1.0
+        };
+
+        let tau = if self.env_power <= LIVE_GATE_POWER {
+            2.5
+        } else if target_gain < g0 {
+            0.35
+        } else {
+            0.90
+        };
+        let gain_alpha = time_alpha(dt, tau);
+        let next = (g0 + (target_gain - g0) * gain_alpha).clamp(LIVE_MIN_GAIN, LIVE_MAX_GAIN);
+        self.gain = if next.is_finite() { next } else { 1.0 };
+        (g0, self.gain)
+    }
+}
+
 /// Estado atómico leído por el callback de audio (sin bloqueos ni asignaciones).
 pub struct MusicCeilingSlot {
     enabled: AtomicBool,
     ceiling_linear: AtomicU32,
+    target_power: AtomicU32,
 }
 
 impl Default for MusicCeilingSlot {
@@ -137,6 +251,7 @@ impl MusicCeilingSlot {
         Self {
             enabled: AtomicBool::new(def.enabled),
             ceiling_linear: AtomicU32::new(def.ceiling_linear().to_bits()),
+            target_power: AtomicU32::new(db_to_stereo_power(def.floor_db).to_bits()),
         }
     }
 
@@ -144,18 +259,27 @@ impl MusicCeilingSlot {
         let s = settings.sanitized();
         self.ceiling_linear
             .store(s.ceiling_linear().to_bits(), Ordering::Release);
+        self.target_power
+            .store(db_to_stereo_power(s.floor_db).to_bits(), Ordering::Release);
         self.enabled.store(s.enabled, Ordering::Release);
     }
 
     /// Devuelve `Some(ceiling_linear)` si el techo de música está activo.
     #[inline(always)]
     pub fn load(&self) -> Option<f32> {
+        self.load_config().map(|(ceiling, _)| ceiling)
+    }
+
+    /// Devuelve `Some((ceiling_linear, target_power))` cuando la nivelación y el techo de música están activos.
+    #[inline(always)]
+    pub fn load_config(&self) -> Option<(f32, f32)> {
         if !self.enabled.load(Ordering::Acquire) {
             return None;
         }
-        let v = f32::from_bits(self.ceiling_linear.load(Ordering::Acquire));
-        if v.is_finite() && v > 0.0 {
-            Some(v)
+        let ceiling = f32::from_bits(self.ceiling_linear.load(Ordering::Acquire));
+        let target = f32::from_bits(self.target_power.load(Ordering::Acquire));
+        if ceiling.is_finite() && ceiling > 0.0 && target.is_finite() && target > 0.0 {
+            Some((ceiling, target))
         } else {
             None
         }
@@ -277,5 +401,40 @@ mod tests {
         let reloaded = OutputLevelStore::load(&path);
         assert_eq!(reloaded.get(), saved);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_leveler_sube_senales_bajas_baja_fuertes_y_no_bombea_silencio() {
+        let sr = 48_000;
+        let frames = 480; // 10 ms por bloque
+        let ceiling = db_to_linear(-3.0);
+        let target = db_to_stereo_power(-16.0);
+        let cfg = Some((ceiling, target));
+
+        // 1. Señal bajita (−28 dB → 12 dB debajo de −16 dB): debe subir suavemente hacia ~4x.
+        let mut lev = LiveMusicLeveler::new();
+        let quiet_power = db_to_stereo_power(-28.0);
+        let quiet_peak = db_to_linear(-22.0);
+        let mut g = 1.0;
+        for _ in 0..300 {
+            g = lev.advance_block(quiet_power, quiet_peak, frames, sr, cfg).1;
+        }
+        assert!(g > 3.0 && g < 4.5, "esperaba subida ~4x para −28 dB, obtuve {g}");
+
+        // 2. Señal fuerte (−8 dB → 8 dB arriba de −16 dB): debe bajar rápidamente hacia ~0.4x.
+        let loud_power = db_to_stereo_power(-8.0);
+        let loud_peak = db_to_linear(-2.0);
+        for _ in 0..200 {
+            g = lev.advance_block(loud_power, loud_peak, frames, sr, cfg).1;
+        }
+        assert!(g < 0.55 && g > 0.25, "esperaba bajada ~0.4x para −8 dB, obtuve {g}");
+
+        // 3. Silencio (−70 dB): compuerta activa, nunca dispara la ganancia hacia arriba.
+        let mut lev_sil = LiveMusicLeveler::new();
+        let sil_power = db_to_stereo_power(-70.0);
+        for _ in 0..200 {
+            g = lev_sil.advance_block(sil_power, 0.0003, frames, sr, cfg).1;
+        }
+        assert!((g - 1.0).abs() < 0.02, "en silencio debe quedarse en 1.0, obtuve {g}");
     }
 }

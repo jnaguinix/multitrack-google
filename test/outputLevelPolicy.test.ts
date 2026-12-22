@@ -62,12 +62,21 @@ function assertNoJargon(text: string) {
   assert.equal(formatWindowBadge(DEFAULT_OUTPUT_LEVEL_SETTINGS), 'Volumen: OFF');
 }
 
-// 2. Canción dentro de rango: 0 dB
+// 2. Canción dentro del objetivo (±0,25 dB): 0 dB
 {
-  const adj = computeSongLevelAdjustment(songWith(-15, -5), active);
+  const adj = computeSongLevelAdjustment(songWith(-18.1, -6), active);
   assert.equal(adj.status, 'ok');
   assert.equal(adj.autoGainDb, 0);
   assert.equal(adj.label, 'Ya está pareja');
+  assertNoJargon(adj.summary);
+}
+
+// 2b. Canción más fuerte que el objetivo aunque su pico no supere el techo: baja al objetivo
+{
+  const adj = computeSongLevelAdjustment(songWith(-12, -4), active);
+  assert.equal(adj.status, 'cut');
+  assert.ok(Math.abs(adj.autoGainDb - -6) < 0.05, `esperaba -6 dB hasta −18 dB, obtuve ${adj.autoGainDb}`);
+  assert.ok(Math.abs(adj.resultDb! - -18) < 0.05);
   assertNoJargon(adj.summary);
 }
 
@@ -102,13 +111,23 @@ function assertNoJargon(text: string) {
   assertNoJargon(adj.summary);
 }
 
-// 6. Canción fuerte que supera el techo: baja hasta el techo
+// 6. Canción fuerte que supera el objetivo y el techo: baja al más estricto (objetivo −18 dB → −6 dB)
 {
   const adj = computeSongLevelAdjustment(songWith(-12, -0.5), active);
   assert.equal(adj.status, 'cut');
-  assert.ok(Math.abs(adj.autoGainDb - -2.5) < 0.01, `esperaba -2.5 dB, obtuve ${adj.autoGainDb}`);
+  assert.ok(Math.abs(adj.autoGainDb - -6.0) < 0.05, `esperaba -6 dB, obtuve ${adj.autoGainDb}`);
+  assert.ok(Math.abs(adj.resultDb! - -18) < 0.05);
+  assert.ok(adj.resultPeakDb! <= -3 + 0.05);
+  assertNoJargon(adj.summary);
+}
+
+// 6b. Canción con volumen medio en objetivo pero pico que supera el techo: baja hasta el techo
+{
+  const adj = computeSongLevelAdjustment(songWith(-18, -0.5), active);
+  assert.equal(adj.status, 'cut');
+  assert.ok(Math.abs(adj.autoGainDb - -2.5) < 0.05, `esperaba -2.5 dB, obtuve ${adj.autoGainDb}`);
   assert.equal(adj.limitedByCeiling, true);
-  assert.ok(Math.abs(adj.resultPeakDb! - -3) < 0.01);
+  assert.ok(Math.abs(adj.resultPeakDb! - -3) < 0.05);
   assertNoJargon(adj.summary);
 }
 

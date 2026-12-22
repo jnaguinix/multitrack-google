@@ -124,7 +124,8 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
     }
   }, []);
 
-  // Detecta cambios de faders/paneo/mute/Int. en la canción actual y re-analiza en pausa (~1 s después).
+  // Detecta cambios de faders/paneo/mute/Int. en la canción actual y re-analiza en pausa (~300 ms después).
+  // Si los faders se movieron mientras sonaba, NO se descarta el cambio: al pausar o parar se recalcula al instante.
   const mixKey = useMemo(() => projectMixKey(currentProject), [currentProject]);
   useEffect(() => {
     if (!currentId || !mixKey) return;
@@ -134,11 +135,11 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
       return;
     }
     if (prev === mixKey) return;
-    lastMixByProjectRef.current.set(currentId, mixKey);
     if (isPlaying) return;
+    lastMixByProjectRef.current.set(currentId, mixKey);
     const timer = window.setTimeout(() => {
       void recalculate(currentId);
-    }, 500);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [currentId, mixKey, isPlaying, recalculate]);
 
