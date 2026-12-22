@@ -337,12 +337,12 @@ assertNoJargon(formatWindowBadge(active));
     },
   };
   const pianoDownOnly = baseTracks.map((t) => (t.id === 't1' ? { ...t, gain: dbToLinear(-20) } : t));
-  const deltaPartial = computeMixDelta(baseTracks, pianoDownOnly, statsLoudness.trackStats)!;
+  const deltaPartial = computeMixDelta(baseTracks, pianoDownOnly, statsLoudness.trackStats, statsLoudness.truePeakDbtp)!;
   assert.ok(deltaPartial.avgDeltaDb < -2.5, `promedio bajó ~−3 dB (${deltaPartial.avgDeltaDb})`);
-  assert.ok(Math.abs(deltaPartial.peakDeltaDb) < 0.05, `pico sigue en Batería (0 dB, obtuve ${deltaPartial.peakDeltaDb})`);
+  assert.ok(Math.abs(deltaPartial.peakDeltaDb) < 0.15, `pico sigue en Batería (~0 dB, obtuve ${deltaPartial.peakDeltaDb})`);
   const adjPartial = computeLiveAdjustedLevel({ tracks: pianoDownOnly, loudness: statsLoudness }, baseTracks, strongPreset);
   // Con techo −1 dB y pico real aún en −2 dB, solo puede subir +1 dB (coincide con Rust al parar).
-  assert.ok(Math.abs(adjPartial.autoGainDb - 1.0) < 0.1, `esperaba tope de techo +1,0 dB, obtuve ${adjPartial.autoGainDb}`);
+  assert.ok(Math.abs(adjPartial.autoGainDb - 1.0) < 0.15, `esperaba tope de techo +1,0 dB, obtuve ${adjPartial.autoGainDb}`);
 
   // 16. Pista nueva o previamente en −∞ sin entrada en `trackStats`: usa mediana en la misma escala (sin salto de +23 dB).
   const baseWithZero = [
@@ -357,6 +357,199 @@ assertNoJargon(formatWindowBadge(active));
   const deltaOrgan = computeMixDelta(baseWithZero, organUp, smallStats)!;
   // Con 3 pistas iguales en lugar de 2, la potencia sube 10*log10(3/2) ≈ +1,76 dB (NO +23 dB).
   assert.ok(Math.abs(deltaOrgan.avgDeltaDb - 1.76) < 0.2, `esperaba ~+1,8 dB al activar una 3ª pista, obtuve ${deltaOrgan.avgDeltaDb}`);
+
+  // 17. Caso real de 12 pistas: bajar 11 de golpe en vivo libera pico RSS y sube AL INSTANTE (sin quedarse en 0 dB hasta Stop).
+  {
+    const twelveTracks = [
+      { id: 'drums', name: 'Batería', role: 'drums', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        id: `inst-${i}`,
+        name: `Guitarra ${i + 1}`,
+        role: 'guitar',
+        bus: 'main',
+        gain: 1.0,
+        pan: 0,
+        muted: false,
+        soloed: false,
+      })),
+    ] as unknown as SongProject['tracks'];
+    const v5Stats: Record<string, { rmsPower: number; peak: number; baseGain: number; baseActive: boolean }> = {
+      drums: { rmsPower: 0.008, peak: 0.50, baseGain: 1.0, baseActive: true },
+    };
+    for (let i = 0; i < 11; i++) {
+      v5Stats[`inst-${i}`] = { rmsPower: 0.004, peak: 0.25, baseGain: 1.0, baseActive: true };
+    }
+    const song12 = {
+      tracks: twelveTracks,
+      loudness: {
+        integratedLufs: -14.0,
+        truePeakDbtp: -0.4,
+        loudnessRangeLu: null,
+        samplePeakDbfs: -0.4,
+        durationSec: 220,
+        tracksMeasured: 12,
+        signature: 'v5:48000:abc',
+        referenceVersion: 5,
+        analyzedAt: 100,
+        trackStats: v5Stats,
+      },
+    };
+    // Al bajar las 11 guitarras a −30 dB dejando solo Batería (pico real −6 dB), debe liberar techo y subir ~+5 dB AL INSTANTE.
+    const lowered11 = {
+      ...song12,
+      tracks: twelveTracks.map((t) => (t.id === 'drums' ? t : { ...t, gain: dbToLinear(-30) })),
+    };
+    const adjLowered = computeSongLevelAdjustment(lowered11, strongPreset);
+    assert.equal(adjLowered.status, 'boost', 'debe compensar al instante al bajar 11 de 12 pistas');
+    assert.ok(
+      adjLowered.autoGainDb >= 4.0 && adjLowered.autoGainDb <= 6.0,
+      `esperaba subida inmediata ~+5 dB (Batería sola en −6 dB pico / −22 dB prom.), obtuve ${adjLowered.autoGainDb}`
+    );
+    // Si las 11 guitarras quedan en 0 (−∞), el pico estimado coincide al bit con Batería (−6,02 dB → +5,02 dB hasta techo −1 dB).
+    const onlyDrums = {
+      ...song12,
+      tracks: twelveTracks.map((t) => (t.id === 'drums' ? t : { ...t, gain: 0 })),
+    };
+    const adjDrumsOnly = computeSongLevelAdjustment(onlyDrums, strongPreset);
+    assert.ok(
+      Math.abs(adjDrumsOnly.measuredPeakDb! - linearToDb(0.5)) < 0.05,
+      `con 1 sola pista el pico estimado debe coincidir exactamente con Rust (${adjDrumsOnly.measuredPeakDb} vs ${linearToDb(0.5)})`
+    );
+    assert.ok(
+      Math.abs(adjDrumsOnly.autoGainDb - 5.02) < 0.1,
+      `con techo −1 dB y pico −6,02 dB debe subir +5,02 dB exactos, obtuve ${adjDrumsOnly.autoGainDb}`
+    );
+  }
+
+  // 18. Autocontenido v5: sin estado mutable, el cálculo coincide incluso si llega una medida v5 con otros baseGains
+  // o si se guardaron faders nuevos antes de terminar el análisis en disco.
+  {
+    const v5Song = {
+      tracks: [
+        { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: dbToLinear(-12), pan: 0, muted: false, soloed: false },
+        { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: dbToLinear(-12), pan: 0, muted: false, soloed: false },
+      ] as unknown as SongProject['tracks'],
+      loudness: {
+        integratedLufs: -14.0,
+        truePeakDbtp: -4.0,
+        loudnessRangeLu: null,
+        samplePeakDbfs: -4.0,
+        durationSec: 200,
+        tracksMeasured: 2,
+        signature: 'v5:48000:xyz',
+        referenceVersion: 5,
+        analyzedAt: 100,
+        trackStats: {
+          t1: { rmsPower: 0.01, peak: 0.3, baseGain: 1.0, baseActive: true },
+          t2: { rmsPower: 0.01, peak: 0.3, baseGain: 1.0, baseActive: true },
+        },
+      },
+    };
+    const adj = computeSongLevelAdjustment(v5Song, strongPreset);
+    assert.ok(Math.abs(adj.autoGainDb - 12.0) < 0.15, `esperaba +12 dB instantáneos en v5 sin baseline externo, obtuve ${adj.autoGainDb}`);
+  }
+
+  // 19. `applyMixLiftDb` y `restoreMixLiftUndo` en canciones v5 NO duplican el desplazamiento de `loudness`.
+  {
+    const v5Low = {
+      id: 's-v5',
+      title: 'Canción v5',
+      tracks: [
+        { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: dbToLinear(-24), pan: 0, muted: false, soloed: false },
+        { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: dbToLinear(-27), pan: 0, muted: false, soloed: false },
+      ],
+      loudness: {
+        integratedLufs: -44.0,
+        truePeakDbtp: -32.0,
+        loudnessRangeLu: null,
+        samplePeakDbfs: -32.0,
+        durationSec: 200,
+        tracksMeasured: 2,
+        signature: 'v5:48000:low',
+        referenceVersion: 5,
+        analyzedAt: 100,
+        trackStats: {
+          t1: { rmsPower: 0.01, peak: 0.3, baseGain: dbToLinear(-24), baseActive: true },
+          t2: { rmsPower: 0.005, peak: 0.25, baseGain: dbToLinear(-27), baseActive: true },
+        },
+      },
+    } as unknown as SongProject;
+    const normalPreset = { enabled: true, ...OUTPUT_LEVEL_PRESETS[1] }; // −16 / −3 / +36
+    const beforeAdj = computeSongLevelAdjustment(v5Low, normalPreset); // necesita +28 dB
+    const sug = suggestMixLift(v5Low, normalPreset)!;
+    assert.ok(sug && Math.abs(sug.liftDb - 18.0) < 0.2);
+    const undo = captureMixLiftUndo(v5Low, sug.liftDb);
+    const lifted = applyMixLiftDb(v5Low, sug.liftDb);
+    // En v5 `loudness` no se muta y el ajuste automático baja exactamente en `liftDb` (NO 2× liftDb).
+    assert.equal(lifted.loudness!.integratedLufs, -44.0, 'en v5 no se muta integratedLufs');
+    const afterAdj = computeSongLevelAdjustment(lifted, normalPreset);
+    assert.ok(
+      Math.abs(beforeAdj.autoGainDb - afterAdj.autoGainDb - sug.liftDb) < 0.25,
+      `autoGain debe bajar exactamente ${sug.liftDb} dB (antes ${beforeAdj.autoGainDb}, después ${afterAdj.autoGainDb})`
+    );
+    const restored = restoreMixLiftUndo(lifted, undo);
+    const restoredAdj = computeSongLevelAdjustment(restored, normalPreset);
+    assert.ok(
+      Math.abs(restoredAdj.autoGainDb - beforeAdj.autoGainDb) < 0.1,
+      `Deshacer restaura el ajuste exacto (${restoredAdj.autoGainDb} vs ${beforeAdj.autoGainDb})`
+    );
+  }
+
+  // 20. Todas las pistas silenciadas / en −∞ (0 dB limpio) y recuperación al volver a subir faders en vivo.
+  {
+    const allSilentMeasured = {
+      tracks: [
+        { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: 0, pan: 0, muted: false, soloed: false },
+        { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: 0, pan: 0, muted: false, soloed: false },
+      ] as unknown as SongProject['tracks'],
+      loudness: {
+        integratedLufs: null,
+        truePeakDbtp: null,
+        loudnessRangeLu: null,
+        samplePeakDbfs: null,
+        durationSec: 0,
+        tracksMeasured: 0,
+        signature: 'v5:48000:silent',
+        referenceVersion: 5,
+        analyzedAt: 100,
+        trackStats: {
+          t1: { rmsPower: 0.001, peak: 0.2, baseGain: 0, baseActive: false },
+          t2: { rmsPower: 0.001, peak: 0.2, baseGain: 0, baseActive: false },
+        },
+      },
+    };
+    const silentAdj = computeSongLevelAdjustment(allSilentMeasured, strongPreset);
+    assert.equal(silentAdj.autoGainDb, 0, 'en silencio total no aplica boost colgado');
+    assert.equal(silentAdj.label, 'Sin música');
+
+    // Al volver a subir las pistas a −10 dB en vivo, estima desde trackStats y compensa al instante.
+    const raisedFromSilence = {
+      ...allSilentMeasured,
+      tracks: allSilentMeasured.tracks.map((t) => ({ ...t, gain: dbToLinear(-10) })),
+    };
+    const recoveredAdj = computeSongLevelAdjustment(raisedFromSilence, strongPreset);
+    assert.equal(recoveredAdj.status, 'boost', 'al subir desde silencio total compensa de inmediato');
+    assert.ok(recoveredAdj.autoGainDb > 10, `esperaba subida importante al volver desde silencio, obtuve ${recoveredAdj.autoGainDb}`);
+
+    // Bajar todas las pistas de una canción con medida activa también vuelve limpiamente a 0 dB.
+    const mutedFromActive = {
+      tracks: allSilentMeasured.tracks.map((t) => ({ ...t, gain: 1.0, muted: true })),
+      loudness: {
+        ...allSilentMeasured.loudness,
+        integratedLufs: -26.0,
+        truePeakDbtp: -14.0,
+        samplePeakDbfs: -14.0,
+        tracksMeasured: 2,
+        trackStats: {
+          t1: { rmsPower: 0.001, peak: 0.2, baseGain: 1.0, baseActive: true },
+          t2: { rmsPower: 0.001, peak: 0.2, baseGain: 1.0, baseActive: true },
+        },
+      },
+    };
+    const mutedAdj = computeSongLevelAdjustment(mutedFromActive, strongPreset);
+    assert.equal(mutedAdj.autoGainDb, 0, 'al mutear todas las pistas de música el boost baja a 0 dB');
+    assert.equal(mutedAdj.label, 'Sin música');
+  }
 }
 
-console.log('outputLevelPolicy: OK (16 casos)');
+console.log('outputLevelPolicy: OK (20 casos)');

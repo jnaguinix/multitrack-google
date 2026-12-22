@@ -73,6 +73,10 @@ export interface TrackLoudnessStat {
   rmsPower: number;
   /** Pico lineal máximo de la pista a ganancia 1,0. */
   peak: number;
+  /** Ganancia lineal de la pista usada al calcular `SongLoudness` (v5). */
+  baseGain?: number;
+  /** Si la pista estaba activa en la salida de música al calcular `SongLoudness` (v5). */
+  baseActive?: boolean;
 }
 
 export interface SongLoudness {

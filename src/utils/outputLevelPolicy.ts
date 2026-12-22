@@ -16,6 +16,8 @@ import { isClickTrack, isGuideTrack } from './instrumentCatalog';
 export const ENGINE_MAX_GAIN = 4.0;
 /** Límite máximo de ganancia lineal del ajuste automático de salida (`MAX_AUTO_LEVEL_GAIN` en Rust, ≈ +36 dB). */
 export const MAX_AUTO_LEVEL_GAIN = 64.0;
+/** Versión actual de la medida de sonoridad en Rust (`LOUDNESS_REFERENCE_VERSION` en `loudness.rs`). */
+export const CURRENT_LOUDNESS_VERSION = 5;
 
 export const FLOOR_DB_OPTIONS = [-24, -20, -18, -16, -14] as const;
 export const CEILING_DB_OPTIONS = [-12, -9, -6, -3, -1] as const;
@@ -174,19 +176,20 @@ export function formatWindowBadge(settings: OutputLevelSettings): string {
 
 /**
  * Calcula el ajuste automático fijo (piso y techo) para una canción.
- * Se basa en la medida de referencia (sin el fader Master manual) para no pelear con tus ajustes a mano.
+ *
+ * Si la canción trae sus pistas actuales (`tracks`) y `loudness.trackStats` incluye la referencia v5
+ * (`baseGain` y `baseActive` exactos con los que midió Rust), ajusta al instante el nivel y el pico
+ * a la posición actual de los faders/mutes/Int. sin estado mutable y de forma 100 % idéntica en
+ * el motor, el mezclador, el botón «Volumen», el diálogo y las fichas del Setlist.
  */
 export function computeSongLevelAdjustment(
-  song: Pick<SongProject, 'loudness'> | null | undefined,
+  song: (Pick<SongProject, 'loudness'> & { tracks?: SongProject['tracks'] }) | null | undefined,
   rawSettings: OutputLevelSettings
 ): SongLevelAdjustment {
   const settings = sanitizeOutputLevelSettings(rawSettings);
-  const measuredDb = finite(song?.loudness?.integratedLufs) ? song!.loudness!.integratedLufs! : null;
-  const measuredPeakDb = finite(song?.loudness?.truePeakDbtp)
-    ? song!.loudness!.truePeakDbtp!
-    : finite(song?.loudness?.samplePeakDbfs)
-      ? song!.loudness!.samplePeakDbfs!
-      : null;
+  const resolved = resolveEffectiveLoudness(song);
+  const measuredDb = resolved.measuredDb;
+  const measuredPeakDb = resolved.measuredPeakDb;
 
   if (!settings.enabled) {
     return {
@@ -201,6 +204,22 @@ export function computeSongLevelAdjustment(
       limitedByMaxBoost: false,
       label: 'Sin cambio',
       summary: 'Emparejado apagado: suena como la mezcla original.',
+    };
+  }
+
+  if (resolved.allMusicSilent) {
+    return {
+      status: 'ok',
+      autoGainDb: 0,
+      autoGainLinear: 1,
+      measuredDb: null,
+      measuredPeakDb: null,
+      resultDb: null,
+      resultPeakDb: null,
+      limitedByCeiling: false,
+      limitedByMaxBoost: false,
+      label: 'Sin música',
+      summary: 'Todas las pistas de música están silenciadas o en −∞.',
     };
   }
 
@@ -300,7 +319,7 @@ export function computeSongLevelAdjustment(
  * En el motor nativo ambos viajan por separado (`masterGain` y `autoLevelGain`).
  */
 export function effectiveMasterGain(
-  song: Pick<SongProject, 'masterGain' | 'loudness'> | null | undefined,
+  song: (Pick<SongProject, 'masterGain' | 'loudness'> & { tracks?: SongProject['tracks'] }) | null | undefined,
   settings: OutputLevelSettings
 ): number {
   const manual = clamp(finite(song?.masterGain) && song!.masterGain! >= 0 ? song!.masterGain! : 1.0, 0, ENGINE_MAX_GAIN);
@@ -341,8 +360,23 @@ export interface MixLiftUndo {
   liftDb: number;
 }
 
+/** Indica si una pista corresponde a música de sala (coincide con `main_track_specs` en Rust). */
+function isMusicOutputTrack(t: SongProject['tracks'][number]): boolean {
+  const bus = (t.bus ?? 'main') as string;
+  if (bus === 'cue-click' || bus === 'cue' || bus === 'guide') return false;
+  return !isClickTrack(t) && !isGuideTrack(t);
+}
+
 function isLiftableMusicTrack(t: SongProject['tracks'][number]): boolean {
-  return !isClickTrack(t) && !isGuideTrack(t) && !t.monitorOnly && !t.muted && finite(t.gain) && t.gain > 0;
+  return isMusicOutputTrack(t) && !t.monitorOnly && !t.muted && finite(t.gain) && t.gain > 0;
+}
+
+/** `true` si `trackStats` trae el estado base v5 (`baseGain` y `baseActive`) grabado por Rust. */
+function hasV5TrackStats(loudness: SongProject['loudness']): boolean {
+  const stats = loudness?.trackStats;
+  if (!stats) return false;
+  const values = Object.values(stats);
+  return values.length > 0 && values.some((s) => finite(s.baseGain) && typeof s.baseActive === 'boolean');
 }
 
 /**
@@ -447,20 +481,24 @@ export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
     };
   });
 
-  const loudness = song.loudness
-    ? {
-        ...song.loudness,
-        integratedLufs: finite(song.loudness.integratedLufs)
-          ? song.loudness.integratedLufs + appliedDb
-          : song.loudness.integratedLufs,
-        truePeakDbtp: finite(song.loudness.truePeakDbtp)
-          ? song.loudness.truePeakDbtp + appliedDb
-          : song.loudness.truePeakDbtp,
-        samplePeakDbfs: finite(song.loudness.samplePeakDbfs)
-          ? song.loudness.samplePeakDbfs + appliedDb
-          : song.loudness.samplePeakDbfs,
-      }
-    : undefined;
+  // En v5 (`baseGain`/`baseActive` en `trackStats`), `computeSongLevelAdjustment` ya descuenta el salto de
+  // `track.gain` frente a `baseGain` sin mutar `song.loudness` (evita doble conteo hasta que Rust reconfirme).
+  // Solo en canciones heredadas (v1–v4 sin `baseGain`) desplazamos `loudness` de forma optimista.
+  const loudness =
+    song.loudness && !hasV5TrackStats(song.loudness)
+      ? {
+          ...song.loudness,
+          integratedLufs: finite(song.loudness.integratedLufs)
+            ? song.loudness.integratedLufs + appliedDb
+            : song.loudness.integratedLufs,
+          truePeakDbtp: finite(song.loudness.truePeakDbtp)
+            ? song.loudness.truePeakDbtp + appliedDb
+            : song.loudness.truePeakDbtp,
+          samplePeakDbfs: finite(song.loudness.samplePeakDbfs)
+            ? song.loudness.samplePeakDbfs + appliedDb
+            : song.loudness.samplePeakDbfs,
+        }
+      : song.loudness;
 
   return {
     ...song,
@@ -486,22 +524,14 @@ function trackPeakWeight(t: SongProject['tracks'][number]): number {
   return Math.max(0.05, Math.sqrt(sumSq / count));
 }
 
-/**
- * Estima por separado cuánto cambió el volumen promedio (`avgDeltaDb`) y cuánto cambió el pico máximo
- * (`peakDeltaDb`) al mover faders, mutes o `Int.` respecto a la mezcla con la que se midió `song.loudness`.
- *
- * - Cuando existe `trackStats` (v3 de Rust), usa la energía filtrada (~100 Hz) y el pico real de cada pista
- *   en lugar de los picos dibujados, así el cálculo en vivo coincide con el recálculo al parar.
- * - Separar `peakDeltaDb` de `avgDeltaDb` evita inventar margen falso cuando bajas 2 pistas pero la batería
- *   (la que marca el pico máximo) sigue arriba.
- */
-export function computeMixDelta(
-  baseTracks: readonly SongProject['tracks'][number][],
-  nowTracks: readonly SongProject['tracks'][number][],
-  trackStats?: Record<string, TrackLoudnessStat>
-): { avgDeltaDb: number; peakDeltaDb: number } | null {
-  // Si existen `trackStats` pero falta alguna pista concreta, usar la mediana en la misma escala
-  // (en vez de mezclar `peaks²` ~0,1 con `rmsPower` ~0,0005, que inflaba una pista sin dato ×200).
+interface MixEnergySnapshot {
+  power: number;
+  rssPeak: number;
+  maxPeak: number;
+  sumPeak: number;
+}
+
+function buildStatFallbacks(trackStats?: Record<string, TrackLoudnessStat>) {
   const statValues = trackStats
     ? Object.values(trackStats).filter((s) => finite(s.rmsPower) && s.rmsPower > 0 && finite(s.peak) && s.peak > 0)
     : [];
@@ -512,39 +542,187 @@ export function computeMixDelta(
   const fallbackPeak = hasStats
     ? statValues.map((s) => s.peak).sort((a, b) => a - b)[Math.floor(statValues.length / 2)]
     : null;
+  return { hasStats, fallbackPower, fallbackPeak };
+}
 
-  const powerWeight = (t: SongProject['tracks'][number]): number => {
+function measureTrackListEnergy(
+  tracks: readonly SongProject['tracks'][number][],
+  trackStats: Record<string, TrackLoudnessStat> | undefined,
+  fallbackPower: number | null,
+  fallbackPeak: number | null
+): MixEnergySnapshot {
+  let power = 0;
+  let rssPeakSq = 0;
+  let maxPeak = 0;
+  let sumPeak = 0;
+  for (const t of tracks) {
+    if (!isLiftableMusicTrack(t)) continue;
     const stat = trackStats?.[t.id];
-    if (stat && finite(stat.rmsPower) && stat.rmsPower > 0) return stat.rmsPower;
-    if (fallbackPower !== null) return fallbackPower;
-    const w = trackPeakWeight(t);
-    return w * w;
-  };
-  const peakWeight = (t: SongProject['tracks'][number]): number => {
-    const stat = trackStats?.[t.id];
-    if (stat && finite(stat.peak) && stat.peak > 0) return stat.peak;
-    if (fallbackPeak !== null) return fallbackPeak;
-    return trackPeakWeight(t);
-  };
+    const pWeight =
+      stat && finite(stat.rmsPower) && stat.rmsPower > 0
+        ? stat.rmsPower
+        : fallbackPower !== null
+          ? fallbackPower
+          : trackPeakWeight(t) ** 2;
+    const pkWeight =
+      stat && finite(stat.peak) && stat.peak > 0
+        ? stat.peak
+        : fallbackPeak !== null
+          ? fallbackPeak
+          : trackPeakWeight(t);
+    const g = t.gain;
+    const gp = g * pkWeight;
+    power += g * g * pWeight;
+    rssPeakSq += gp * gp;
+    if (gp > maxPeak) maxPeak = gp;
+    sumPeak += gp;
+  }
+  return { power, rssPeak: Math.sqrt(rssPeakSq), maxPeak, sumPeak };
+}
 
+/**
+ * Estima el pico resultante de la mezcla en dB al pasar de `base` a `now`.
+ * - Usa la norma cuadrática (RSS: `sqrt(sum((g_i * peak_i)^2))`) en vez de solo `max`, porque en un
+ *   multitrack real 10–15 pistas se suman por encima del pico individual más alto: al bajar muchas pistas
+ *   el pico real cae al instante (no se queda congelado en el techo).
+ * - Con `trackStats` reales de Rust (`hasStats = true`), acota el resultado entre el límite físico inferior
+ *   (`max(g_i * peak_i)`) y superior (`sum(g_i * peak_i)`), de modo que:
+ *   - si queda 1 sola pista, su pico coincide al bit con Rust (`max === sum === g_1 * peak_1`),
+ *   - si la batería sigue dominando el pico sola, no inventa margen falso.
+ */
+function estimateShiftedPeakDb(
+  measuredPeakDb: number | null,
+  base: MixEnergySnapshot,
+  now: MixEnergySnapshot,
+  avgDeltaDb: number,
+  hasStats: boolean
+): number | null {
+  if (measuredPeakDb === null) return null;
+  if (base.rssPeak <= 1e-8 || now.rssPeak <= 1e-8) return measuredPeakDb + avgDeltaDb;
+  const scaled = dbToLinear(measuredPeakDb) * (now.rssPeak / base.rssPeak);
+  const clamped = hasStats && now.maxPeak > 1e-8 ? clamp(scaled, now.maxPeak, Math.max(now.maxPeak, now.sumPeak)) : scaled;
+  return linearToDb(clamped);
+}
+
+/** Resuelve el nivel medio y pico efectivos de la mezcla actual sin depender de estado mutable en el motor. */
+function resolveEffectiveLoudness(
+  song: (Pick<SongProject, 'loudness'> & { tracks?: SongProject['tracks'] }) | null | undefined
+): { measuredDb: number | null; measuredPeakDb: number | null; allMusicSilent: boolean } {
+  const loudness = song?.loudness;
+  const rawDb = finite(loudness?.integratedLufs) ? loudness!.integratedLufs! : null;
+  const rawPeakDb = finite(loudness?.truePeakDbtp)
+    ? loudness!.truePeakDbtp!
+    : finite(loudness?.samplePeakDbfs)
+      ? loudness!.samplePeakDbfs!
+      : null;
+
+  const tracks = song?.tracks;
+  if (!loudness || !tracks || tracks.length === 0 || !hasV5TrackStats(loudness)) {
+    return { measuredDb: rawDb, measuredPeakDb: rawPeakDb, allMusicSilent: false };
+  }
+
+  const stats = loudness.trackStats!;
+  const musicTracks = tracks.filter(isMusicOutputTrack);
+  if (musicTracks.length === 0) {
+    return { measuredDb: rawDb, measuredPeakDb: rawPeakDb, allMusicSilent: false };
+  }
+
+  // Comprobar si la mezcla actual coincide con el estado exacto que midió Rust (`baseGain` y `baseActive`).
+  let unchanged = true;
+  for (const t of musicTracks) {
+    const st = stats[t.id];
+    const nowActive = isLiftableMusicTrack(t);
+    const nowGain = finite(t.gain) ? t.gain : 0;
+    if (!st || typeof st.baseActive !== 'boolean' || !finite(st.baseGain)) {
+      if (nowActive) {
+        unchanged = false;
+        break;
+      }
+      continue;
+    }
+    if (st.baseActive !== nowActive) {
+      unchanged = false;
+      break;
+    }
+    if (nowActive && Math.abs(st.baseGain - nowGain) > 1e-3) {
+      unchanged = false;
+      break;
+    }
+  }
+  if (unchanged) {
+    return {
+      measuredDb: rawDb,
+      measuredPeakDb: rawPeakDb,
+      allMusicSilent: rawDb === null && musicTracks.every((t) => !isLiftableMusicTrack(t)),
+    };
+  }
+
+  const { hasStats, fallbackPower, fallbackPeak } = buildStatFallbacks(stats);
   let basePower = 0;
-  let basePeak = 0;
-  for (const t of baseTracks) {
-    if (!isLiftableMusicTrack(t)) continue;
-    basePower += t.gain * t.gain * powerWeight(t);
-    basePeak = Math.max(basePeak, t.gain * peakWeight(t));
+  let baseRssSq = 0;
+  let baseMax = 0;
+  let baseSum = 0;
+  for (const [id, st] of Object.entries(stats)) {
+    if (!st.baseActive || !finite(st.baseGain) || st.baseGain <= 0) continue;
+    const pWeight = finite(st.rmsPower) && st.rmsPower > 0 ? st.rmsPower : (fallbackPower ?? 0);
+    const pkWeight = finite(st.peak) && st.peak > 0 ? st.peak : (fallbackPeak ?? 0);
+    if (pWeight <= 0 && pkWeight <= 0) continue;
+    const g = st.baseGain;
+    const gp = g * pkWeight;
+    basePower += g * g * pWeight;
+    baseRssSq += gp * gp;
+    if (gp > baseMax) baseMax = gp;
+    baseSum += gp;
+    void id;
   }
-  let nowPower = 0;
-  let nowPeak = 0;
-  for (const t of nowTracks) {
-    if (!isLiftableMusicTrack(t)) continue;
-    nowPower += t.gain * t.gain * powerWeight(t);
-    nowPeak = Math.max(nowPeak, t.gain * peakWeight(t));
+  const base: MixEnergySnapshot = { power: basePower, rssPeak: Math.sqrt(baseRssSq), maxPeak: baseMax, sumPeak: baseSum };
+  const now = measureTrackListEnergy(musicTracks, stats, fallbackPower, fallbackPeak);
+
+  // Todas las pistas de música quedaron en mute, Int. o −∞: silencio limpio (0 dB, sin boost colgado).
+  if (now.power <= 1e-12) {
+    return { measuredDb: null, measuredPeakDb: null, allMusicSilent: true };
   }
-  if (basePower <= 1e-12 || nowPower <= 1e-12) return null;
-  const avgDeltaDb = 10 * Math.log10(nowPower / basePower);
-  const peakDeltaDb =
-    basePeak > 1e-8 && nowPeak > 1e-8 ? 20 * Math.log10(nowPeak / basePeak) : avgDeltaDb;
+
+  // Caso normal: había mezcla medida y seguimos con mezcla activa → desplazar calibrado desde Rust.
+  if (rawDb !== null && base.power > 1e-12) {
+    const avgDeltaDb = 10 * Math.log10(now.power / base.power);
+    const measuredDb = rawDb + avgDeltaDb;
+    const measuredPeakDb = estimateShiftedPeakDb(rawPeakDb, base, now, avgDeltaDb, hasStats);
+    return { measuredDb, measuredPeakDb, allMusicSilent: false };
+  }
+
+  // Caso recuperación desde silencio total (p. ej. todas las pistas estaban en mute/0 al medir y el operador
+  // las sube en vivo): estimación directa calibrada ITU-R BS.1770 (`-0.691 + 10·log10(power)`).
+  const estDb = -0.691 + 10 * Math.log10(now.power);
+  const estPeakLinear = now.maxPeak > 1e-8 ? clamp(now.rssPeak, now.maxPeak, Math.max(now.maxPeak, now.sumPeak)) : now.rssPeak;
+  const estPeakDb = estPeakLinear > 1e-8 ? linearToDb(estPeakLinear) : null;
+  return { measuredDb: estDb, measuredPeakDb: estPeakDb, allMusicSilent: false };
+}
+
+/**
+ * Estima por separado cuánto cambió el volumen promedio (`avgDeltaDb`) y cuánto cambió el pico máximo
+ * (`peakDeltaDb`) al mover faders, mutes o `Int.` respecto a una mezcla de referencia.
+ */
+export function computeMixDelta(
+  baseTracks: readonly SongProject['tracks'][number][],
+  nowTracks: readonly SongProject['tracks'][number][],
+  trackStats?: Record<string, TrackLoudnessStat>,
+  measuredPeakDb?: number | null
+): { avgDeltaDb: number; peakDeltaDb: number } | null {
+  const { hasStats, fallbackPower, fallbackPeak } = buildStatFallbacks(trackStats);
+  const base = measureTrackListEnergy(baseTracks, trackStats, fallbackPower, fallbackPeak);
+  const now = measureTrackListEnergy(nowTracks, trackStats, fallbackPower, fallbackPeak);
+  if (base.power <= 1e-12 || now.power <= 1e-12) return null;
+  const avgDeltaDb = 10 * Math.log10(now.power / base.power);
+  let peakDeltaDb: number;
+  if (finite(measuredPeakDb) && base.rssPeak > 1e-8 && now.rssPeak > 1e-8) {
+    const estPeakDb = estimateShiftedPeakDb(measuredPeakDb, base, now, avgDeltaDb, hasStats);
+    peakDeltaDb = estPeakDb !== null ? estPeakDb - measuredPeakDb : avgDeltaDb;
+  } else if (base.rssPeak > 1e-8 && now.rssPeak > 1e-8) {
+    peakDeltaDb = 20 * Math.log10(now.rssPeak / base.rssPeak);
+  } else {
+    peakDeltaDb = avgDeltaDb;
+  }
   return { avgDeltaDb, peakDeltaDb };
 }
 
@@ -559,11 +737,7 @@ export function computeMixDeltaDb(
 
 /**
  * Calcula al instante (sin parar ni leer disco) el ajuste automático de salida tras mover faders/mutes en vivo,
- * desplazando el volumen promedio por `avgDeltaDb` y el pico máximo por `peakDeltaDb`.
- *
- * - Funciona en ambos sentidos (al subir **y** al bajar faders de golpe en vivo) sin tener que dar Stop.
- * - Solo depende de la posición de los faders, nunca de si la canción está en estrofa suave o coro fuerte:
- *   cuando no tocas faders la ganancia queda 100 % fija y conserva todos los matices.
+ * desplazando el volumen promedio por `avgDeltaDb` y el pico máximo por el estimador RSS+acotado.
  */
 export function computeLiveAdjustedLevel(
   song: Pick<SongProject, 'tracks' | 'loudness'>,
@@ -573,9 +747,37 @@ export function computeLiveAdjustedLevel(
   if (!settings.enabled || !song.loudness) {
     return computeSongLevelAdjustment(song, settings);
   }
-  const delta = computeMixDelta(baseTracks, song.tracks, song.loudness.trackStats);
-  if (!delta || (Math.abs(delta.avgDeltaDb) < 0.05 && Math.abs(delta.peakDeltaDb) < 0.05)) {
+  // Si la canción ya trae estadísticas v5 con `baseGain`/`baseActive`, `computeSongLevelAdjustment` es autocontenido.
+  if (hasV5TrackStats(song.loudness)) {
     return computeSongLevelAdjustment(song, settings);
+  }
+  const rawPeakDb = finite(song.loudness.truePeakDbtp)
+    ? song.loudness.truePeakDbtp
+    : finite(song.loudness.samplePeakDbfs)
+      ? song.loudness.samplePeakDbfs
+      : null;
+  const delta = computeMixDelta(baseTracks, song.tracks, song.loudness.trackStats, rawPeakDb);
+  if (!delta) {
+    const anyNow = song.tracks.some(isLiftableMusicTrack);
+    if (!anyNow) {
+      return {
+        status: 'ok',
+        autoGainDb: 0,
+        autoGainLinear: 1,
+        measuredDb: null,
+        measuredPeakDb: null,
+        resultDb: null,
+        resultPeakDb: null,
+        limitedByCeiling: false,
+        limitedByMaxBoost: false,
+        label: 'Sin música',
+        summary: 'Todas las pistas de música están silenciadas o en −∞.',
+      };
+    }
+    return computeSongLevelAdjustment({ loudness: song.loudness }, settings);
+  }
+  if (Math.abs(delta.avgDeltaDb) < 0.05 && Math.abs(delta.peakDeltaDb) < 0.05) {
+    return computeSongLevelAdjustment({ loudness: song.loudness }, settings);
   }
   const shiftedLoudness = {
     ...song.loudness,

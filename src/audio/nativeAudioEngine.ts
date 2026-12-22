@@ -19,7 +19,6 @@ import { NativeCacheManager, type CacheStatus, type NativeImportProgress } from 
 import { INITIAL_NATIVE_TRANSPORT, snapshotToTransport } from './nativeTransport';
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
-  computeLiveAdjustedLevel,
   computeSongLevelAdjustment,
   linearToDb,
   sanitizeOutputLevelSettings,
@@ -92,17 +91,8 @@ const meterNow = (): number =>
 export class NativeAudioEngine {
   private currentProject: SongProject | null = null;
   private outputLevelSettings: OutputLevelSettings = DEFAULT_OUTPUT_LEVEL_SETTINGS;
-  /**
-   * Referencia de pistas con la que se calculó la medida `song.loudness` vigente.
-   * Permite compensar al instante (en ambos sentidos, subir y bajar) al mover faders sin parar la canción,
-   * sin analizar el audio en vivo (conserva 100 % los matices). Se actualiza al llegar una medida nueva de Rust.
-   */
-  private liveMixBaseline: {
-    projectId: string;
-    loudnessKey: string;
-    baseTracks: TrackChannel[];
-  } | null = null;
-  private deferredLoudnessProject: { projectId: string; loudness: SongProject['loudness'] } | null = null;
+  /** `true` si llegó `audio://loudness` mientras sonaba y queda pendiente reenviar `autoLevelGain` al pausar/parar. */
+  private pendingAutoLevelSync = false;
   /** Envío ordenado, por diferencias y autocorregido de los controles de la mezcla (ver `controlSync.ts`). */
   private readonly controlSync = new ControlSync({
     getInvoke: () => getInvoke() ?? undefined,
@@ -403,7 +393,6 @@ export class NativeAudioEngine {
       return;
     }
     try {
-      this.ensureLiveMixBaseline(this.currentProject);
       await invoke('audio_play');
       this.refreshStateNow();
     } catch (err: any) {
@@ -558,68 +547,24 @@ export class NativeAudioEngine {
     while (this.pendingStop) await this.pendingStop;
   }
 
-  private loudnessKeyOf(project: SongProject): string {
-    const l = project.loudness;
-    return l ? `${l.signature ?? ''}|${l.analyzedAt ?? 0}` : '';
-  }
-
-  private ensureLiveMixBaseline(project: SongProject | null, force = false): void {
-    if (!project || isPadOnlySong(project) || !project.loudness) {
-      if (force) this.liveMixBaseline = null;
-      return;
-    }
-    const key = this.loudnessKeyOf(project);
-    if (
-      !force &&
-      this.liveMixBaseline &&
-      this.liveMixBaseline.projectId === project.id &&
-      this.liveMixBaseline.loudnessKey === key
-    ) {
-      return;
-    }
-    this.liveMixBaseline = {
-      projectId: project.id,
-      loudnessKey: key,
-      baseTracks: project.tracks.map((t) => ({ ...t })),
-    };
-  }
-
   private resolveAutoLevelGain(project: SongProject): number {
-    if (!this.outputLevelSettings.enabled) return 1.0;
-    if (
-      this.liveMixBaseline &&
-      this.liveMixBaseline.projectId === project.id &&
-      this.liveMixBaseline.loudnessKey === this.loudnessKeyOf(project)
-    ) {
-      return computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, this.outputLevelSettings).autoGainLinear;
-    }
+    if (!this.outputLevelSettings.enabled || isPadOnlySong(project)) return 1.0;
     return computeSongLevelAdjustment(project, this.outputLevelSettings).autoGainLinear;
   }
 
-  /** Ajuste automático vigente en dB (incluye la compensación instantánea al mover faders, también al pulsar Stop). */
+  /** Ajuste automático vigente en dB (autocontenido vía `baseGain`/`baseActive` v5, idéntico en motor e interfaz). */
   public getEffectiveAutoLevelDb(project: SongProject, settingsOverride?: OutputLevelSettings): number {
     const activeSettings = settingsOverride ? sanitizeOutputLevelSettings(settingsOverride) : this.outputLevelSettings;
     if (!activeSettings.enabled || isPadOnlySong(project)) return 0;
-    const linear =
-      this.liveMixBaseline &&
-      this.liveMixBaseline.projectId === project.id &&
-      this.liveMixBaseline.loudnessKey === this.loudnessKeyOf(project)
-        ? computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, activeSettings).autoGainLinear
-        : computeSongLevelAdjustment(project, activeSettings).autoGainLinear;
-    const db = linearToDb(linear);
+    const { autoGainLinear } = computeSongLevelAdjustment(project, activeSettings);
+    const db = linearToDb(autoGainLinear);
     return Number.isFinite(db) && Math.abs(db) >= 0.05 ? db : 0;
   }
 
   private flushDeferredLoudness(): void {
-    const deferred = this.deferredLoudnessProject;
-    if (!deferred || !this.currentProject || this.currentProject.id !== deferred.projectId) {
-      this.deferredLoudnessProject = null;
-      return;
-    }
-    this.deferredLoudnessProject = null;
-    this.currentProject = { ...this.currentProject, loudness: deferred.loudness };
-    this.ensureLiveMixBaseline(this.currentProject, true);
-    if (this.loadedProjectId === this.currentProject.id) {
+    if (!this.pendingAutoLevelSync) return;
+    this.pendingAutoLevelSync = false;
+    if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
       this.controlSync.enqueue({
         key: 'master',
         cmd: 'audio_set_master_gains',
@@ -634,8 +579,7 @@ export class NativeAudioEngine {
    */
   public setOutputLevelSettings(settings: OutputLevelSettings): void {
     this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
-    this.deferredLoudnessProject = null;
-    this.ensureLiveMixBaseline(this.currentProject);
+    this.pendingAutoLevelSync = false;
     this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
     if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
       this.controlSync.enqueue({
@@ -647,19 +591,19 @@ export class NativeAudioEngine {
   }
 
   /**
-   * Actualiza solo la medida de sonoridad llegada en segundo plano (`audio://loudness`).
-   * Si la canción ya está sonando, difiere el cambio hasta pausa/stop SIN bloquear `liveMixBaseline`
-   * (así mover faders en vivo sigue compensando al instante).
+   * Actualiza la medida de sonoridad llegada en segundo plano (`audio://loudness`).
+   * Si la canción ya está sonando, guarda la medida en `currentProject` (los `baseGain` v5 mantienen el cálculo
+   * coherente si el usuario mueve faders) y difiere el reenvío automático hasta pausa/stop para no alterar el
+   * volumen si nadie tocó controles.
    */
   public notifyLoudnessUpdated(projectId: string, loudness: SongProject['loudness']): void {
     if (!this.currentProject || this.currentProject.id !== projectId) return;
+    this.currentProject = { ...this.currentProject, loudness };
     if (this.currentTransport.isPlaying && this.loadedProjectId === projectId) {
-      this.deferredLoudnessProject = { projectId, loudness };
+      this.pendingAutoLevelSync = true;
       return;
     }
-    this.deferredLoudnessProject = null;
-    this.currentProject = { ...this.currentProject, loudness };
-    this.ensureLiveMixBaseline(this.currentProject, true);
+    this.pendingAutoLevelSync = false;
     if (this.loadedProjectId === projectId) {
       this.controlSync.enqueue({
         key: 'master',
@@ -672,7 +616,7 @@ export class NativeAudioEngine {
   /** Envía TODO el estado de la canción al motor (carga, importación, reapertura). */
   public updateProjectConfig(project: SongProject): void {
     this.currentProject = project;
-    this.ensureLiveMixBaseline(project, true);
+    this.pendingAutoLevelSync = false;
     this.controlSync.syncAll(project);
   }
 
@@ -682,9 +626,7 @@ export class NativeAudioEngine {
    */
   public applyProjectChange(prev: SongProject, next: SongProject): ControlOp[] {
     this.currentProject = next;
-    // Capturar referencia de mezcla antes del primer movimiento para que `diffProjectControls`
-    // calcule al instante la nueva `autoLevelGain` tanto al subir como al bajar faders en vivo.
-    this.ensureLiveMixBaseline(prev);
+    this.pendingAutoLevelSync = false;
     return this.controlSync.applyChange(prev, next);
   }
 

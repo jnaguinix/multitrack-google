@@ -167,7 +167,8 @@ export function diffProjectControls(
     ops.push({ key: 'metronome', cmd: 'audio_set_metronome', args: { config: metronomeConfig(next) } });
   }
 
-  // Ganancias maestras
+  // Ganancias maestras (si `autoLevelGain` sube al bajar faders, se encola DESPUÉS de bajar las pistas;
+  // si baja al subir faders, se encola ANTES de subir las pistas para evitar cualquier pico transitorio).
   const resolveMaster = (p: SongProject) => (masterGainOf ? masterGainOf(p) : (p.masterGain ?? DEFAULT_MASTER));
   const master = resolveMaster(next);
   const cue = next.cueMasterGain ?? DEFAULT_CUE_MASTER;
@@ -176,11 +177,20 @@ export function diffProjectControls(
   if (!prev || !sameGain(prev.cueMasterGain ?? DEFAULT_CUE_MASTER, cue)) masterArgs.cueMasterGain = cue;
   const monitor = next.monitorGain ?? DEFAULT_MONITOR;
   if (!prev || !sameGain(prev.monitorGain ?? DEFAULT_MONITOR, monitor)) masterArgs.monitorGain = monitor;
+  let deferMasterAfterTracks = false;
   if (autoLevelGainOf) {
     const autoLevel = autoLevelGainOf(next);
-    if (!prev || !sameGain(autoLevelGainOf(prev), autoLevel)) masterArgs.autoLevelGain = autoLevel;
+    const prevAutoLevel = prev ? autoLevelGainOf(prev) : null;
+    if (prevAutoLevel === null || !sameGain(prevAutoLevel, autoLevel)) {
+      masterArgs.autoLevelGain = autoLevel;
+      if (prevAutoLevel !== null && autoLevel > prevAutoLevel) {
+        deferMasterAfterTracks = true;
+      }
+    }
   }
-  if (Object.keys(masterArgs).length > 0) ops.push({ key: 'master', cmd: 'audio_set_master_gains', args: masterArgs });
+  const masterOp: ControlOp | null =
+    Object.keys(masterArgs).length > 0 ? { key: 'master', cmd: 'audio_set_master_gains', args: masterArgs } : null;
+  if (masterOp && !deferMasterAfterTracks) ops.push(masterOp);
 
   // Tono
   if (!prev || (prev.pitchSemitones || 0) !== (next.pitchSemitones || 0)) {
@@ -241,6 +251,7 @@ export function diffProjectControls(
     }
     if (Object.keys(args).length > 1) ops.push({ key: `track:${t.id}`, cmd: 'audio_set_track_controls', args });
   }
+  if (masterOp && deferMasterAfterTracks) ops.push(masterOp);
   return ops;
 }
 

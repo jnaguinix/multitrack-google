@@ -5,6 +5,7 @@ import { projectSaves } from '../storage/projectSaves';
 import { logAsyncError } from '../utils/asyncErrors';
 import { isPadOnlySong } from '../utils/padSong';
 import {
+  CURRENT_LOUDNESS_VERSION,
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
   sanitizeOutputLevelSettings,
   type OutputLevelSettings,
@@ -54,6 +55,7 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
   const [loaded, setLoaded] = useState(false);
   const [isRecalculating, setIsRecalculating] = useState(false);
   const lastMixByProjectRef = useRef<Map<string, string>>(new Map());
+  const upgradedProjectsRef = useRef<Set<string>>(new Set());
   const recalcTimerRef = useRef<number | null>(null);
 
   // Carga inicial desde el motor nativo (fuente de verdad en escritorio).
@@ -125,7 +127,8 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
   }, []);
 
   // Detecta cambios de faders/paneo/mute/Int. en la canción actual y re-analiza en pausa (~300 ms después).
-  // Si los faders se movieron mientras sonaba, NO se descarta el cambio: al pausar o parar se recalcula al instante.
+  // `lastMixByProjectRef` se actualiza SOLO cuando el recálculo se dispara de verdad: si el usuario pulsa Play
+  // antes de 300 ms el cambio NO se pierde y se recalculará en la próxima pausa/stop.
   const mixKey = useMemo(() => projectMixKey(currentProject), [currentProject]);
   useEffect(() => {
     if (!currentId || !mixKey) return;
@@ -136,12 +139,30 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
     }
     if (prev === mixKey) return;
     if (isPlaying) return;
-    lastMixByProjectRef.current.set(currentId, mixKey);
     const timer = window.setTimeout(() => {
+      lastMixByProjectRef.current.set(currentId, mixKey);
       void recalculate(currentId);
     }, 300);
     return () => window.clearTimeout(timer);
   }, [currentId, mixKey, isPlaying, recalculate]);
+
+  // Si la canción montada (incluso una fuera del Setlist) aún tiene medida anterior a v5 (sin `baseGain`),
+  // pide una actualización automática en pausa para habilitar compensación instantánea sin desfase.
+  const currentRefVersion = currentLoudness?.referenceVersion ?? 0;
+  const isPadOnlyCurrent = currentProject ? isPadOnlySong(currentProject) : true;
+  useEffect(() => {
+    if (!currentId || isPadOnlyCurrent || isPlaying) return;
+    if (currentRefVersion >= CURRENT_LOUDNESS_VERSION) {
+      upgradedProjectsRef.current.add(currentId);
+      return;
+    }
+    if (upgradedProjectsRef.current.has(currentId)) return;
+    const timer = window.setTimeout(() => {
+      upgradedProjectsRef.current.add(currentId);
+      void recalculate(currentId);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [currentId, isPadOnlyCurrent, isPlaying, currentRefVersion, recalculate]);
 
   useEffect(
     () => () => {
@@ -173,6 +194,7 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
     outputLevelLoaded: loaded,
     isRecalculating,
     recalculateSetlist: () => recalculate(),
+    recalculateSong: (projectId: string) => void recalculate(projectId),
     updateOutputLevel,
   };
 }

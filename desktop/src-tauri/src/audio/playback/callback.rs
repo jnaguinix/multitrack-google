@@ -284,6 +284,10 @@ impl BlockMixer {
             *smooth_ceiling = smooth_toward(ceiling0, ceiling_target, alpha);
             let ceiling_active = music_ceiling.is_some() || ceiling0 < 0.999 || *smooth_ceiling < 0.999;
             let d_ceiling = (*smooth_ceiling - ceiling0) * inv_frames;
+            let lim_release = MusicPeakLimiter::release_coeff(sample_rate);
+            if !ceiling_active {
+                music_limiter.reset();
+            }
             let route = s.routing.load();
             let (mut mk_l, mut mk_r, mut ok_l, mut ok_r, mut mon_pk) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let mut out_pk = [0.0f32; MAX_OUTPUT_METERS];
@@ -297,26 +301,34 @@ impl BlockMixer {
                 let m_r = main_r[f] * master_g;
                 let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
                 let frame = &mut data[f * channels..(f + 1) * channels];
-                if use_cat {
+                let (meter_ml, meter_mr) = if use_cat {
                     frame.fill(0.0);
                     cat_route.dest(RouteCategory::Pad).accumulate_stereo(m_l, m_r, frame);
-                    if ceiling_active {
+                    let ml_mr = if ceiling_active {
+                        let frame_peak = frame.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
+                        let lim_g = music_limiter.gain_for_frame(frame_peak, ceiling_g, lim_release);
                         for v in frame.iter_mut() {
-                            *v = soft_limit_music(*v, ceiling_g);
+                            *v = soft_limit_music(*v * lim_g, ceiling_g);
                         }
-                    }
+                        (soft_limit_music(m_l * lim_g, ceiling_g), soft_limit_music(m_r * lim_g, ceiling_g))
+                    } else {
+                        (m_l, m_r)
+                    };
                     cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
+                    ml_mr
                 } else {
                     let (lm_l, lm_r) = if ceiling_active {
-                        (soft_limit_music(m_l, ceiling_g), soft_limit_music(m_r, ceiling_g))
+                        let lim_g = music_limiter.gain_for_frame(m_l.abs().max(m_r.abs()), ceiling_g, lim_release);
+                        (soft_limit_music(m_l * lim_g, ceiling_g), soft_limit_music(m_r * lim_g, ceiling_g))
                     } else {
                         (m_l, m_r)
                     };
                     let src = [lm_l, lm_r, music_mono(lm_l, lm_r), 0.0, 0.0, monitor_src];
                     route.mix_frame(&src, frame);
-                }
-                mk_l = mk_l.max(m_l.abs());
-                mk_r = mk_r.max(m_r.abs());
+                    (lm_l, lm_r)
+                };
+                mk_l = mk_l.max(meter_ml.abs());
+                mk_r = mk_r.max(meter_mr.abs());
                 mon_pk = mon_pk.max(monitor_src.abs());
                 for (ch, v) in frame.iter_mut().enumerate() {
                     let o = if v.is_finite() { *v } else { 0.0 };
@@ -740,14 +752,14 @@ impl BlockMixer {
             let monitor_src = (mon_l[f] + mon_r[f]) * 0.5 * monitor_g;
 
             let frame = &mut data[f * channels..(f + 1) * channels];
-            if use_cat {
+            let (meter_ml, meter_mr) = if use_cat {
                 frame.copy_from_slice(&cat_out[f * channels..(f + 1) * channels]);
                 if pad_rendered {
                     cat_route
                         .dest(RouteCategory::Pad)
                         .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
                 }
-                if ceiling_active {
+                let ml_mr = if ceiling_active {
                     // Limitador limpio de envolvente + techo suave solo en música (antes de Click, Guía y Monitor).
                     let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
                     let frame_peak = frame.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
@@ -755,10 +767,14 @@ impl BlockMixer {
                     for v in frame.iter_mut() {
                         *v = soft_limit_music(*v * lim_g, ceiling_g);
                     }
-                }
+                    (soft_limit_music(m_l * lim_g, ceiling_g), soft_limit_music(m_r * lim_g, ceiling_g))
+                } else {
+                    (m_l, m_r)
+                };
                 cat_route.dest(RouteCategory::Click).accumulate_mono(click_src, frame);
                 cat_route.dest(RouteCategory::Guia).accumulate_mono(guide_src, frame);
                 cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
+                ml_mr
             } else {
                 let (lm_l, lm_r) = if ceiling_active {
                     let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
@@ -769,10 +785,11 @@ impl BlockMixer {
                 };
                 let src = [lm_l, lm_r, music_mono(lm_l, lm_r), click_src, guide_src, monitor_src];
                 route.mix_frame(&src, frame);
-            }
+                (lm_l, lm_r)
+            };
 
-            mk_l = mk_l.max((m_l * out_env).abs());
-            mk_r = mk_r.max((m_r * out_env).abs());
+            mk_l = mk_l.max((meter_ml * out_env).abs());
+            mk_r = mk_r.max((meter_mr * out_env).abs());
             ck = ck.max(click_src.abs().max(guide_src.abs()) * out_env);
             mon_pk = mon_pk.max((monitor_src * out_env).abs());
             for (ch, v) in frame.iter_mut().enumerate() {

@@ -712,10 +712,15 @@ pub fn save_library_internal(local_data: &Path, library: &LibraryFile) -> Result
 }
 
 /// La sonoridad la mide el motor, no la interfaz: si esta guarda la canción sin ella (aún no se había enterado de la
-/// medida), se conserva la que ya estaba guardada.
+/// medida) o con una medida más vieja (`analyzed_at` menor por un guardado diferido), se conserva la más reciente.
 fn preserve_loudness(incoming: &mut LibrarySong, stored: Option<&LibrarySong>) {
-    if incoming.loudness.is_none() {
-        incoming.loudness = stored.and_then(|s| s.loudness.clone());
+    let stored_loud = stored.and_then(|s| s.loudness.as_ref());
+    match (&incoming.loudness, stored_loud) {
+        (None, Some(s)) => incoming.loudness = Some(s.clone()),
+        (Some(inc), Some(s)) if s.analyzed_at > inc.analyzed_at => {
+            incoming.loudness = Some(s.clone());
+        }
+        _ => {}
     }
 }
 
@@ -1847,7 +1852,20 @@ mod tests {
 
         let mut con = LibrarySong { id: "s".to_string(), loudness: Some(sonoridad(-9.0)), ..Default::default() };
         preserve_loudness(&mut con, Some(&guardada));
-        assert_eq!(con.loudness, Some(sonoridad(-9.0)), "si trae medida, manda la suya");
+        assert_eq!(con.loudness, Some(sonoridad(-9.0)), "si trae medida igual o más nueva, manda la suya");
+
+        let mut mas_nueva = sonoridad(-12.0);
+        mas_nueva.analyzed_at = 2000;
+        let guardada_nueva = LibrarySong { id: "s".to_string(), loudness: Some(mas_nueva.clone()), ..Default::default() };
+        let mut vieja = sonoridad(-18.0);
+        vieja.analyzed_at = 1000;
+        let mut con_vieja = LibrarySong { id: "s".to_string(), loudness: Some(vieja), ..Default::default() };
+        preserve_loudness(&mut con_vieja, Some(&guardada_nueva));
+        assert_eq!(
+            con_vieja.loudness,
+            Some(mas_nueva),
+            "un guardado diferido de la interfaz con medida vieja nunca pisa la medida más reciente de Rust"
+        );
 
         let mut nueva = LibrarySong::default();
         preserve_loudness(&mut nueva, None);

@@ -512,6 +512,26 @@ async function main() {
     );
   }
 
+  // ------------------------------------------------------------------ orden seguro de autoLevelGain frente a faders
+  {
+    const base = makeProject(2);
+    const higher = { ...base, tracks: base.tracks.map((t, i) => (i === 0 ? { ...t, gain: 2.0 } : t)) };
+    const lower = { ...base, tracks: base.tracks.map((t, i) => (i === 0 ? { ...t, gain: 0.25 } : t)) };
+    const autoOf = (p: SongProject) => 1 / Math.max(0.1, p.tracks[0].gain);
+
+    // Al subir un fader, `autoLevelGain` baja: debe aplicarse ANTES de subir la pista (evita pico transitorio).
+    const opsUp = diffProjectControls(base, higher, undefined, autoOf);
+    const masterIdxUp = opsUp.findIndex((o) => o.key === 'master');
+    const trackIdxUp = opsUp.findIndex((o) => o.key === 'track:t0');
+    assert(masterIdxUp >= 0 && trackIdxUp >= 0 && masterIdxUp < trackIdxUp, 'recorte de autoLevel va antes de subir fader');
+
+    // Al bajar un fader, `autoLevelGain` sube: debe aplicarse DESPUÉS de bajar la pista.
+    const opsDown = diffProjectControls(base, lower, undefined, autoOf);
+    const masterIdxDown = opsDown.findIndex((o) => o.key === 'master');
+    const trackIdxDown = opsDown.findIndex((o) => o.key === 'track:t0');
+    assert(masterIdxDown >= 0 && trackIdxDown >= 0 && trackIdxDown < masterIdxDown, 'subida de autoLevel va después de bajar fader');
+  }
+
   console.log('controlSync: OK');
 }
 

@@ -25,15 +25,16 @@ use crate::audio::cache::{get_track_pcm_path, read_track_metadata};
 use crate::audio::playback::{apply_pan, pan_law, TrackBus};
 use crate::library::{self, LibrarySong};
 
-/// Versión del método de medida. v4 guarda `track_stats` para TODAS las pistas de música (incluidas
-/// las silenciadas o a ganancia 0) para que subirlas en vivo no produzca saltos de escala.
-pub const LOUDNESS_REFERENCE_VERSION: u32 = 4;
+/// Versión del método de medida. v5 guarda `track_stats` para TODAS las pistas de música (incluidas
+/// silenciadas, a ganancia 0 o canciones con todas las pistas mudas) junto con el `base_gain` y
+/// `base_active` exactos que se usaron al medir, eliminando cualquier desfase entre UI y motor.
+pub const LOUDNESS_REFERENCE_VERSION: u32 = 5;
 
 /// Fotogramas que se leen y miden por vuelta (2 s a 48 kHz): reduce llamadas a disco manteniendo respuesta rápida al dar Play.
 const CHUNK_FRAMES: usize = 96_000;
 
 /// Energía y pico normalizados (a ganancia 1,0) de una pista de música, calculados en el mismo recorrido
-/// que mide la mezcla. Permiten estimar al instante el volumen y pico nuevos al mover faders en vivo.
+/// que mide la mezcla, más la ganancia/estado exactos con los que se calculó `SongLoudness`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackLoudnessStat {
@@ -41,6 +42,12 @@ pub struct TrackLoudnessStat {
     pub rms_power: f64,
     /// Pico lineal máximo de la pista a ganancia 1,0.
     pub peak: f64,
+    /// Ganancia lineal de la pista usada al medir este `SongLoudness` (v5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_gain: Option<f32>,
+    /// Si la pista estaba activa en la salida de música (`!muted && !monitor_only && gain > 0`) al medir (v5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_active: Option<bool>,
 }
 
 /// Resultado del análisis de una canción (mezcla real con faders, paneo, mutes e Int., sin volumen master).
@@ -101,12 +108,18 @@ fn sane_track_pan(v: Option<f32>) -> f32 {
     }
 }
 
-/// Las pistas de la canción que salen por Main (bus «main» o «both»), con su volumen, paneo, mute e Int. reales.
-/// Click y Guía no cuentan.
+/// Las pistas de la canción que salen por Main (bus «main» o «both», excluyendo roles «click» y «guide»),
+/// con su volumen, paneo, mute e Int. reales. Click y Guía no cuentan.
 pub fn main_track_specs(song: &LibrarySong) -> Vec<TrackSpec> {
     song.tracks
         .iter()
-        .filter(|t| matches!(TrackBus::from_str(t.bus.as_deref().unwrap_or("main")), TrackBus::Main | TrackBus::Both))
+        .filter(|t| {
+            let role = t.role.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+            if role == "click" || role == "guide" {
+                return false;
+            }
+            matches!(TrackBus::from_str(t.bus.as_deref().unwrap_or("main")), TrackBus::Main | TrackBus::Both)
+        })
         .map(|t| TrackSpec {
             track_id: t.id.clone(),
             split: t.split_sequence.unwrap_or(false),
@@ -244,40 +257,40 @@ pub fn analyze_reference_mix(
             unit_peak: 0.0,
         });
     }
-    if active_count == 0 {
-        return Ok(SongLoudness {
-            integrated_lufs: None,
-            loudness_range_lu: None,
-            true_peak_dbtp: None,
-            sample_peak_dbfs: None,
-            duration_sec: 0.0,
-            tracks_measured: 0,
-            signature,
-            reference_version: LOUDNESS_REFERENCE_VERSION,
-            analyzed_at: library::current_timestamp_ms(),
-            track_stats: BTreeMap::new(),
-        });
-    }
-    let total_frames = tracks.iter().filter(|t| t.active).map(|t| t.frames).max().unwrap_or(0);
+    // Incluso cuando todas las pistas están en mute o en −∞ (`active_count == 0`), medimos `track_stats`
+    // de cada pista para que volver a subir faders en vivo funcione al instante sin esperar a Stop.
+    let active_frames = tracks.iter().filter(|t| t.active).map(|t| t.frames).max().unwrap_or(0);
+    let scan_frames = tracks.iter().map(|t| t.frames).max().unwrap_or(0);
 
     // Solo sonoridad integrada + pico de muestra (evita el sobremuestreo 4× de TRUE_PEAK y LRA, ~10× más rápido).
     let mode = Mode::I | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
-    let mut meter = EbuR128::new(2, sample_rate, mode).map_err(|e| format!("no se pudo crear el medidor: {e}"))?;
+    let mut meter = if active_count > 0 {
+        Some(EbuR128::new(2, sample_rate, mode).map_err(|e| format!("no se pudo crear el medidor: {e}"))?)
+    } else {
+        None
+    };
 
     let mut raw = vec![0u8; CHUNK_FRAMES * 4];
-    let mut mix_l = vec![0.0f32; CHUNK_FRAMES];
-    let mut mix_r = vec![0.0f32; CHUNK_FRAMES];
-    let mut interleaved = vec![0.0f32; CHUNK_FRAMES * 2];
+    let mut mix_l = if active_count > 0 { vec![0.0f32; CHUNK_FRAMES] } else { Vec::new() };
+    let mut mix_r = if active_count > 0 { vec![0.0f32; CHUNK_FRAMES] } else { Vec::new() };
+    let mut interleaved = if active_count > 0 { vec![0.0f32; CHUNK_FRAMES * 2] } else { Vec::new() };
 
+    // Filtro pasa-altos de 1 polo (~100 Hz) para estimar energía ponderada por pista sin añadir costo de CPU.
+    let hp_a = (-2.0 * std::f32::consts::PI * 100.0 / sample_rate.max(1) as f32).exp();
     let mut position = 0u64;
-    while position < total_frames {
+    while position < scan_frames {
         control.checkpoint()?;
-        let n = ((total_frames - position) as usize).min(CHUNK_FRAMES);
-        mix_l[..n].fill(0.0);
-        mix_r[..n].fill(0.0);
+        let n = ((scan_frames - position) as usize).min(CHUNK_FRAMES);
+        let active_n = if active_count > 0 && position < active_frames {
+            ((active_frames - position) as usize).min(n)
+        } else {
+            0
+        };
+        if active_n > 0 {
+            mix_l[..active_n].fill(0.0);
+            mix_r[..active_n].fill(0.0);
+        }
 
-        // Filtro pasa-altos de 1 polo (~100 Hz) para estimar energía ponderada por pista sin añadir costo de CPU.
-        let hp_a = (-2.0 * std::f32::consts::PI * 100.0 / sample_rate.max(1) as f32).exp();
         for track in &mut tracks {
             if position >= track.frames {
                 continue;
@@ -302,7 +315,7 @@ pub fn analyze_reference_mix(
                     )
                 };
                 let (ul, ur) = if track.split { apply_pan(r, r, unit_law) } else { apply_pan(l, r, unit_law) };
-                if active {
+                if active && f < active_n {
                     mix_l[f] += ul * gain;
                     mix_r[f] += ur * gain;
                 }
@@ -315,17 +328,29 @@ pub fn analyze_reference_mix(
             }
         }
 
-        for f in 0..n {
-            interleaved[f * 2] = mix_l[f];
-            interleaved[f * 2 + 1] = mix_r[f];
+        if let Some(m) = meter.as_mut() {
+            if active_n > 0 {
+                for f in 0..active_n {
+                    interleaved[f * 2] = mix_l[f];
+                    interleaved[f * 2 + 1] = mix_r[f];
+                }
+                m.add_frames_f32(&interleaved[..active_n * 2]).map_err(|e| format!("error de medida: {e}"))?;
+            }
         }
-        meter.add_frames_f32(&interleaved[..n * 2]).map_err(|e| format!("error de medida: {e}"))?;
         position += n as u64;
     }
 
-    let sample_peak = (0..2).filter_map(|ch| meter.sample_peak(ch).ok()).fold(0.0f64, f64::max);
-    let peak_db = to_db(sample_peak);
-    let denom = total_frames.max(1) as f64;
+    let (integrated_lufs, peak_db, duration_sec) = if let Some(m) = meter.as_ref() {
+        let sample_peak = (0..2).filter_map(|ch| m.sample_peak(ch).ok()).fold(0.0f64, f64::max);
+        (
+            m.loudness_global().ok().and_then(finite),
+            to_db(sample_peak),
+            active_frames as f64 / f64::from(sample_rate.max(1)),
+        )
+    } else {
+        (None, None, 0.0)
+    };
+    let denom = scan_frames.max(1) as f64;
     let mut track_stats = BTreeMap::new();
     for track in &tracks {
         track_stats.insert(
@@ -333,16 +358,18 @@ pub fn analyze_reference_mix(
             TrackLoudnessStat {
                 rms_power: track.hp_power_sum / denom,
                 peak: f64::from(track.unit_peak),
+                base_gain: Some(track.gain),
+                base_active: Some(track.active),
             },
         );
     }
 
     Ok(SongLoudness {
-        integrated_lufs: meter.loudness_global().ok().and_then(finite),
+        integrated_lufs,
         loudness_range_lu: None,
         true_peak_dbtp: peak_db,
         sample_peak_dbfs: peak_db,
-        duration_sec: total_frames as f64 / f64::from(sample_rate.max(1)),
+        duration_sec,
         tracks_measured: active_count,
         signature,
         reference_version: LOUDNESS_REFERENCE_VERSION,
@@ -860,6 +887,17 @@ mod tests {
         .unwrap();
         assert_eq!(muted.tracks_measured, 0);
         assert!(muted.integrated_lufs.is_none());
+        // Incluso con todas las pistas mudas, v5 conserva `track_stats` con `base_active = Some(false)`
+        // para poder compensar al instante si el operador las vuelve a activar en vivo.
+        let muted_stat = muted.track_stats.get("a").expect("track_stats debe poblarse aunque todo esté en mute");
+        assert!(muted_stat.rms_power > 0.0 && muted_stat.peak > 0.0);
+        assert_eq!(muted_stat.base_gain, Some(1.0));
+        assert_eq!(muted_stat.base_active, Some(false));
+
+        // En mezcla activa también guarda `base_gain` y `base_active = Some(true)`.
+        let half_stat = half.track_stats.get("a").expect("track_stats debe existir en mezcla activa");
+        assert_eq!(half_stat.base_gain, Some(0.5));
+        assert_eq!(half_stat.base_active, Some(true));
 
         let mon_only = analyze_reference_mix(
             &dir,
@@ -878,6 +916,20 @@ mod tests {
         .unwrap();
         assert_eq!(mon_only.tracks_measured, 0);
         assert!(mon_only.integrated_lufs.is_none());
+        assert_eq!(mon_only.track_stats.get("a").and_then(|s| s.base_active), Some(false));
+
+        // `main_track_specs` excluye pistas con rol click/guide incluso si traían `bus = "main"` heredado.
+        let mut click_legacy = track("clk", "main");
+        click_legacy.role = Some("click".to_string());
+        let mut guide_legacy = track("gd", "main");
+        guide_legacy.role = Some("guide".to_string());
+        let song = LibrarySong {
+            id: "p".to_string(),
+            tracks: vec![track("a", "main"), click_legacy, guide_legacy],
+            ..Default::default()
+        };
+        let ids: Vec<String> = main_track_specs(&song).into_iter().map(|s| s.track_id).collect();
+        assert_eq!(ids, vec!["a"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

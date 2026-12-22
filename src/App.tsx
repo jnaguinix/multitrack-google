@@ -164,7 +164,7 @@ export default function App() {
   }, [projects]);
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean((window as any).__TAURI__);
-  const { outputLevelSettings, isRecalculating, recalculateSetlist, updateOutputLevel } = useOutputLevel(
+  const { outputLevelSettings, isRecalculating, recalculateSetlist, recalculateSong, updateOutputLevel } = useOutputLevel(
     currentProject,
     transport.isPlaying
   );
@@ -327,11 +327,11 @@ export default function App() {
           projectsRef.current = updated;
           return updated;
         });
-        void projectSaves.saveNow(next);
+        void projectSaves.saveNow(next).then(() => recalculateSong(songId));
       }
       showToast(`Mezcla subida ${formatPlainDb(liftDb, { signed: true })} (Click, Guía, Int. y mute intactos).`);
     },
-    [transport.isPlaying, updateCurrentProject, showToast]
+    [transport.isPlaying, updateCurrentProject, showToast, recalculateSong]
   );
 
   // Restaura exactamente los faders guardados antes de la última subida proporcional de esa canción.
@@ -354,7 +354,7 @@ export default function App() {
           projectsRef.current = updated;
           return updated;
         });
-        void projectSaves.saveNow(next);
+        void projectSaves.saveNow(next).then(() => recalculateSong(songId));
       }
       setMixLiftUndoMap((m) => {
         const copy = { ...m };
@@ -363,7 +363,7 @@ export default function App() {
       });
       showToast('Faders devueltos a como estaban antes de subir la mezcla.');
     },
-    [mixLiftUndoMap, transport.isPlaying, updateCurrentProject, showToast]
+    [mixLiftUndoMap, transport.isPlaying, updateCurrentProject, showToast, recalculateSong]
   );
 
   const { handleInstantImportFiles, handleImportNative } = useImportFlow({
