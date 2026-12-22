@@ -121,22 +121,40 @@ function assertNoJargon(text: string) {
   assert.ok(Math.abs(g2 - g1 * 0.5) < 1e-4, `esperaba la mitad de ganancia manual: ${g2} vs ${g1 / 2}`);
 }
 
-// 9. Sanitización mantiene margen de al menos 3 dB entre piso y techo
+// 9. Sanitización mantiene margen de al menos 3 dB entre piso y techo y admite hasta +36 dB
 {
   const s = sanitizeOutputLevelSettings({ enabled: true, floorDb: -2, ceilingDb: -3, maxBoostDb: 99 });
   assert.equal(s.ceilingDb, -3);
   assert.equal(s.floorDb, -6);
-  assert.equal(s.maxBoostDb, 12);
+  assert.equal(s.maxBoostDb, 36);
 }
 
-// 10. Formato en español sin siglas
+// 10. Formato en español sin siglas y presets con margen de +36 dB
 assert.equal(formatPlainDb(-18, { decimals: 0 }), '−18 dB');
 assert.equal(formatPlainDb(2.44, { signed: true }), '+2,4 dB');
 assert.equal(formatWindowBadge(active), 'Volumen: −18 / −3 dB');
-assert.equal(matchOutputLevelPreset({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 9 }), 'normal');
-assert.equal(formatWindowBadge({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 9 }), 'Volumen: Normal');
+assert.equal(matchOutputLevelPreset({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 36 }), 'normal');
+assert.equal(formatWindowBadge({ enabled: true, floorDb: -16, ceilingDb: -3, maxBoostDb: 36 }), 'Volumen: Normal');
 assert.equal(matchOutputLevelPreset(active), 'custom');
 assert.equal(OUTPUT_LEVEL_PRESETS.length, 3);
 assertNoJargon(formatWindowBadge(active));
 
-console.log('outputLevelPolicy: OK (10 casos)');
+// 11. Caso real «Dios Ha Sido Bueno» (−49,75 dB / pico −35,66 dB): ya no se queda pegada en +9 dB
+{
+  const quiet = songWith(-49.75, -35.66);
+  const soft = computeSongLevelAdjustment(quiet, { enabled: true, ...OUTPUT_LEVEL_PRESETS[0] });
+  const normal = computeSongLevelAdjustment(quiet, { enabled: true, ...OUTPUT_LEVEL_PRESETS[1] });
+  const strong = computeSongLevelAdjustment(quiet, { enabled: true, ...OUTPUT_LEVEL_PRESETS[2] });
+  assert.ok(Math.abs(soft.autoGainDb - 29.66) < 0.05, `Suave esperaba ~+29,7 dB, obtuve ${soft.autoGainDb}`);
+  assert.ok(Math.abs(normal.autoGainDb - 32.66) < 0.05, `Normal esperaba ~+32,7 dB, obtuve ${normal.autoGainDb}`);
+  assert.ok(Math.abs(strong.autoGainDb - 34.66) < 0.05, `Fuerte esperaba ~+34,7 dB, obtuve ${strong.autoGainDb}`);
+  assert.ok(soft.autoGainLinear > 25 && normal.autoGainLinear > 40 && strong.autoGainLinear > 50);
+  assert.ok(Math.abs(soft.resultPeakDb! - -6) < 0.05);
+  assert.ok(Math.abs(normal.resultPeakDb! - -3) < 0.05);
+  assert.ok(Math.abs(strong.resultPeakDb! - -1) < 0.05);
+  assertNoJargon(soft.summary);
+  assertNoJargon(normal.summary);
+  assertNoJargon(strong.summary);
+}
+
+console.log('outputLevelPolicy: OK (11 casos)');

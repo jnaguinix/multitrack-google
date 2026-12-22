@@ -72,6 +72,7 @@ pub struct CallbackShared {
     pub master_gain: Arc<AtomicU32>,
     pub cue_master_gain: Arc<AtomicU32>,
     pub monitor_gain: Arc<AtomicU32>,
+    pub auto_level_gain: Arc<AtomicU32>,
     pub music_ceiling: Arc<MusicCeilingSlot>,
     pub pitch_semitones: Arc<AtomicI32>,
     pub pad: Arc<PadControl>,
@@ -111,6 +112,8 @@ pub struct BlockMixer {
     smooth_master: f32,
     smooth_cue: f32,
     smooth_monitor: f32,
+    /// Ganancia automática de salida suavizada (NaN = sin inicializar).
+    smooth_auto_level: f32,
     /// Techo de música suavizado (evita clics al activar o bajar el techo mientras suena).
     smooth_ceiling: f32,
 }
@@ -169,6 +172,7 @@ impl BlockMixer {
             smooth_master: f32::NAN,
             smooth_cue: f32::NAN,
             smooth_monitor: f32::NAN,
+            smooth_auto_level: f32::NAN,
             smooth_ceiling: f32::NAN,
         }
     }
@@ -198,6 +202,7 @@ impl BlockMixer {
             smooth_master,
             smooth_cue,
             smooth_monitor,
+            smooth_auto_level,
             smooth_ceiling,
         } = self;
 
@@ -252,12 +257,16 @@ impl BlockMixer {
             let inv_frames = 1.0 / frames.max(1) as f32;
             let master_t = finite_or(f32::from_bits(s.master_gain.load(Ordering::Relaxed)), if smooth_master.is_finite() { *smooth_master } else { 1.0 });
             let monitor_t = finite_or(f32::from_bits(s.monitor_gain.load(Ordering::Relaxed)), if smooth_monitor.is_finite() { *smooth_monitor } else { 1.0 });
+            let auto_t = finite_or(f32::from_bits(s.auto_level_gain.load(Ordering::Relaxed)), if smooth_auto_level.is_finite() { *smooth_auto_level } else { 1.0 });
             let master0 = if smooth_master.is_finite() { *smooth_master } else { master_t };
             let monitor0 = if smooth_monitor.is_finite() { *smooth_monitor } else { monitor_t };
+            let auto0 = if smooth_auto_level.is_finite() { *smooth_auto_level } else { auto_t };
             *smooth_master = smooth_toward(master0, master_t, alpha);
             *smooth_monitor = smooth_toward(monitor0, monitor_t, alpha);
+            *smooth_auto_level = smooth_toward(auto0, auto_t, alpha);
             let d_master = (*smooth_master - master0) * inv_frames;
             let d_monitor = (*smooth_monitor - monitor0) * inv_frames;
+            let d_auto = (*smooth_auto_level - auto0) * inv_frames;
             let use_cat = s.category_routing_active.load(Ordering::Acquire);
             let cat_route = if use_cat {
                 s.category_routing.load()
@@ -276,7 +285,7 @@ impl BlockMixer {
             let mut limited: u64 = 0;
             for f in 0..frames {
                 let t = (f + 1) as f32;
-                let master_g = master0 + d_master * t;
+                let master_g = (master0 + d_master * t) * (auto0 + d_auto * t);
                 let monitor_g = monitor0 + d_monitor * t;
                 let ceiling_g = (ceiling0 + d_ceiling * t).clamp(0.05, 1.0);
                 let m_l = main_l[f] * master_g;
@@ -409,18 +418,25 @@ impl BlockMixer {
             f32::from_bits(s.monitor_gain.load(Ordering::Relaxed)),
             if smooth_monitor.is_finite() { *smooth_monitor } else { 1.0 },
         );
-        let (master0, cue0, monitor0) = (
+        let auto_t = finite_or(
+            f32::from_bits(s.auto_level_gain.load(Ordering::Relaxed)),
+            if smooth_auto_level.is_finite() { *smooth_auto_level } else { 1.0 },
+        );
+        let (master0, cue0, monitor0, auto0) = (
             if smooth_master.is_finite() { *smooth_master } else { master_t },
             if smooth_cue.is_finite() { *smooth_cue } else { cue_t },
             if smooth_monitor.is_finite() { *smooth_monitor } else { monitor_t },
+            if smooth_auto_level.is_finite() { *smooth_auto_level } else { auto_t },
         );
         *smooth_master = smooth_toward(master0, master_t, alpha);
         *smooth_cue = smooth_toward(cue0, cue_t, alpha);
         *smooth_monitor = smooth_toward(monitor0, monitor_t, alpha);
-        let (d_master, d_cue, d_monitor) = (
+        *smooth_auto_level = smooth_toward(auto0, auto_t, alpha);
+        let (d_master, d_cue, d_monitor, d_auto) = (
             (*smooth_master - master0) * inv_frames,
             (*smooth_cue - cue0) * inv_frames,
             (*smooth_monitor - monitor0) * inv_frames,
+            (*smooth_auto_level - auto0) * inv_frames,
         );
 
         let use_cat = s.category_routing_active.load(Ordering::Acquire) && frames * channels <= cat_out.len();
@@ -517,7 +533,7 @@ impl BlockMixer {
                                 main_l[f] += ml;
                                 main_r[f] += mr;
                                 if use_cat {
-                                    let mg = master0 + d_master * t;
+                                    let mg = (master0 + d_master * t) * (auto0 + d_auto * t);
                                     track_dest.accumulate_stereo(
                                         ml * mg,
                                         mr * mg,
@@ -541,7 +557,7 @@ impl BlockMixer {
                                 main_l[f] += tl;
                                 main_r[f] += tr;
                                 if use_cat {
-                                    let mg = master0 + d_master * t;
+                                    let mg = (master0 + d_master * t) * (auto0 + d_auto * t);
                                     track_dest.accumulate_stereo(
                                         tl * mg,
                                         tr * mg,
@@ -559,7 +575,7 @@ impl BlockMixer {
                                 both_l[f] += tl;
                                 both_r[f] += tr;
                                 if use_cat {
-                                    let mg = master0 + d_master * t;
+                                    let mg = (master0 + d_master * t) * (auto0 + d_auto * t);
                                     track_dest.accumulate_stereo(
                                         tl * mg,
                                         tr * mg,
@@ -691,7 +707,11 @@ impl BlockMixer {
             let fade_g = fade.next_gain();
             let env_gain = fade_g * end_g;
             let t = (f + 1) as f32;
-            let (master_g, cue_g, monitor_g) = (master0 + d_master * t, cue0 + d_cue * t, monitor0 + d_monitor * t);
+            let (master_g, cue_g, monitor_g) = (
+                (master0 + d_master * t) * (auto0 + d_auto * t),
+                cue0 + d_cue * t,
+                monitor0 + d_monitor * t,
+            );
 
             // En canciones sin secuencia el Pad ya tiene su propia envolvente suave (1,8 s / 3 s):
             // el micro-fundido de 8 ms solo se aplica al Click para que se apague en seco al pausar/parar

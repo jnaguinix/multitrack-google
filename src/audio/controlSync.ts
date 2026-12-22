@@ -42,6 +42,7 @@ export interface EngineGlobals {
   masterGain?: number;
   cueMasterGain?: number;
   monitorGain?: number;
+  autoLevelGain?: number;
   pitchSemitones?: number;
   padActive?: boolean;
   padEnabled?: boolean;
@@ -141,7 +142,8 @@ function metronomeConfig(project: SongProject) {
 export function diffProjectControls(
   prev: SongProject | null,
   next: SongProject,
-  masterGainOf?: (project: SongProject) => number
+  masterGainOf?: (project: SongProject) => number,
+  autoLevelGainOf?: (project: SongProject) => number
 ): ControlOp[] {
   const ops: ControlOp[] = [];
 
@@ -174,6 +176,10 @@ export function diffProjectControls(
   if (!prev || !sameGain(prev.cueMasterGain ?? DEFAULT_CUE_MASTER, cue)) masterArgs.cueMasterGain = cue;
   const monitor = next.monitorGain ?? DEFAULT_MONITOR;
   if (!prev || !sameGain(prev.monitorGain ?? DEFAULT_MONITOR, monitor)) masterArgs.monitorGain = monitor;
+  if (autoLevelGainOf) {
+    const autoLevel = autoLevelGainOf(next);
+    if (!prev || !sameGain(autoLevelGainOf(prev), autoLevel)) masterArgs.autoLevelGain = autoLevel;
+  }
   if (Object.keys(masterArgs).length > 0) ops.push({ key: 'master', cmd: 'audio_set_master_gains', args: masterArgs });
 
   // Tono
@@ -307,6 +313,7 @@ export class ControlSync {
   private readonly recorder: FlightRecorder;
   private readonly now: () => number;
   private masterGainOf: (project: SongProject) => number = (p) => p.masterGain ?? DEFAULT_MASTER;
+  private autoLevelGainOf?: (project: SongProject) => number;
   private streaks = new Map<string, { signature: string; count: number }>();
   private attempts = new Map<string, number[]>();
 
@@ -324,9 +331,15 @@ export class ControlSync {
     );
   }
 
-  /** Define cómo se calcula la ganancia maestra final enviada al motor (p. ej. fader manual × ventana de salida). */
+  /** Define cómo se calcula la ganancia maestra manual enviada al motor. */
   setMasterGainResolver(resolver: (project: SongProject) => number): void {
     this.masterGainOf = resolver;
+    this.streaks.delete('master');
+  }
+
+  /** Define la ganancia automática de la «Ventana de salida» (viaja aparte de `masterGain`, hasta +36 dB). */
+  setAutoLevelGainResolver(resolver: (project: SongProject) => number): void {
+    this.autoLevelGainOf = resolver;
     this.streaks.delete('master');
   }
 
@@ -334,12 +347,12 @@ export class ControlSync {
   syncAll(project: SongProject): void {
     this.recorder.record('sync-total', `${project.id} (${project.tracks.length} pistas)`);
     this.streaks.clear();
-    for (const op of diffProjectControls(null, project, this.masterGainOf)) this.queue.enqueue(op);
+    for (const op of diffProjectControls(null, project, this.masterGainOf, this.autoLevelGainOf)) this.queue.enqueue(op);
   }
 
   /** Envía solo lo que cambió entre dos versiones de la canción y devuelve las órdenes generadas. */
   applyChange(prev: SongProject, next: SongProject): ControlOp[] {
-    const ops = diffProjectControls(prev, next, this.masterGainOf);
+    const ops = diffProjectControls(prev, next, this.masterGainOf, this.autoLevelGainOf);
     for (const op of ops) this.queue.enqueue(op);
     return ops;
   }
@@ -374,14 +387,18 @@ export class ControlSync {
     const wantMaster = this.masterGainOf(project);
     const wantCue = project.cueMasterGain ?? DEFAULT_CUE_MASTER;
     const wantMonitor = project.monitorGain ?? DEFAULT_MONITOR;
+    const wantAuto = this.autoLevelGainOf ? this.autoLevelGainOf(project) : undefined;
     const masterArgs: Record<string, unknown> = {};
     if (engine.masterGain !== undefined && !sameGain(engine.masterGain, wantMaster)) masterArgs.masterGain = wantMaster;
     if (engine.cueMasterGain !== undefined && !sameGain(engine.cueMasterGain, wantCue)) masterArgs.cueMasterGain = wantCue;
     if (engine.monitorGain !== undefined && !sameGain(engine.monitorGain, wantMonitor)) masterArgs.monitorGain = wantMonitor;
+    if (wantAuto !== undefined && engine.autoLevelGain !== undefined && !sameGain(engine.autoLevelGain, wantAuto)) {
+      masterArgs.autoLevelGain = wantAuto;
+    }
     if (Object.keys(masterArgs).length > 0) {
       found.set('master', {
-        signature: `master=${engine.masterGain},cue=${engine.cueMasterGain},monitor=${engine.monitorGain}`,
-        summary: `ganancias maestras: motor=${engine.masterGain}/${engine.cueMasterGain}/${engine.monitorGain} interfaz=${wantMaster}/${wantCue}/${wantMonitor}`,
+        signature: `master=${engine.masterGain},cue=${engine.cueMasterGain},monitor=${engine.monitorGain},auto=${engine.autoLevelGain}`,
+        summary: `ganancias maestras: motor=${engine.masterGain}/${engine.cueMasterGain}/${engine.monitorGain}/${engine.autoLevelGain} interfaz=${wantMaster}/${wantCue}/${wantMonitor}/${wantAuto}`,
         op: { key: 'master', cmd: 'audio_set_master_gains', args: masterArgs },
       });
     }

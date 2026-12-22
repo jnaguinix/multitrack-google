@@ -138,7 +138,7 @@ export function useOutputLevel(currentProject: SongProject | null, isPlaying = f
     if (isPlaying) return;
     const timer = window.setTimeout(() => {
       void recalculate(currentId);
-    }, 1000);
+    }, 500);
     return () => window.clearTimeout(timer);
   }, [currentId, mixKey, isPlaying, recalculate]);
 

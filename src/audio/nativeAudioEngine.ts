@@ -20,7 +20,6 @@ import { INITIAL_NATIVE_TRANSPORT, snapshotToTransport } from './nativeTransport
 import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
   computeSongLevelAdjustment,
-  effectiveMasterGain,
   sanitizeOutputLevelSettings,
   type OutputLevelSettings,
 } from '../utils/outputLevelPolicy';
@@ -59,6 +58,7 @@ export interface NativePlaybackSnapshot {
   masterGain?: number;
   cueMasterGain?: number;
   monitorGain?: number;
+  autoLevelGain?: number;
   /** Lo que el motor tiene realmente en cada pista: la interfaz lo compara con lo que muestra y corrige diferencias. */
   trackControls?: EngineTrackControl[];
   /** Milisegundos que lleva el motor en buffering (0 si no está en buffering). */
@@ -127,7 +127,7 @@ export class NativeAudioEngine {
   private playPendingProjectId: string | null = null;
 
   constructor() {
-    this.controlSync.setMasterGainResolver((project) => this.resolveEffectiveMasterGain(project));
+    this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
     if (typeof window !== 'undefined' && (window as any).__TAURI__) {
       this.startPolling();
       this.setupEventListeners();
@@ -542,19 +542,12 @@ export class NativeAudioEngine {
     while (this.pendingStop) await this.pendingStop;
   }
 
-  private resolveEffectiveMasterGain(project: SongProject): number {
-    if (
-      this.outputLevelSettings.enabled &&
-      this.frozenAutoGain &&
-      this.frozenAutoGain.projectId === project.id
-    ) {
-      const manual =
-        typeof project.masterGain === 'number' && Number.isFinite(project.masterGain) && project.masterGain >= 0
-          ? project.masterGain
-          : 1.0;
-      return Math.max(0, Math.min(4.0, manual * this.frozenAutoGain.linear));
+  private resolveAutoLevelGain(project: SongProject): number {
+    if (!this.outputLevelSettings.enabled) return 1.0;
+    if (this.frozenAutoGain && this.frozenAutoGain.projectId === project.id) {
+      return this.frozenAutoGain.linear;
     }
-    return effectiveMasterGain(project, this.outputLevelSettings);
+    return computeSongLevelAdjustment(project, this.outputLevelSettings).autoGainLinear;
   }
 
   private flushDeferredLoudness(): void {
@@ -571,7 +564,7 @@ export class NativeAudioEngine {
       this.controlSync.enqueue({
         key: 'master',
         cmd: 'audio_set_master_gains',
-        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+        args: { autoLevelGain: this.resolveAutoLevelGain(this.currentProject) },
       });
     }
   }
@@ -584,12 +577,12 @@ export class NativeAudioEngine {
     this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
     this.frozenAutoGain = null;
     this.deferredLoudnessProject = null;
-    this.controlSync.setMasterGainResolver((project) => this.resolveEffectiveMasterGain(project));
+    this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
     if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
       this.controlSync.enqueue({
         key: 'master',
         cmd: 'audio_set_master_gains',
-        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+        args: { autoLevelGain: this.resolveAutoLevelGain(this.currentProject) },
       });
     }
   }
@@ -615,7 +608,7 @@ export class NativeAudioEngine {
       this.controlSync.enqueue({
         key: 'master',
         cmd: 'audio_set_master_gains',
-        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+        args: { autoLevelGain: this.resolveAutoLevelGain(this.currentProject) },
       });
     }
   }

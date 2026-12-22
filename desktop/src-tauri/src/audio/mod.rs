@@ -946,8 +946,12 @@ pub async fn audio_set_master_gains(
     master_gain: Option<f32>,
     cue_master_gain: Option<f32>,
     monitor_gain: Option<f32>,
+    auto_level_gain: Option<f32>,
 ) -> Result<(), String> {
     state.playback.set_master_gains(master_gain, cue_master_gain);
+    if let Some(g) = auto_level_gain {
+        state.playback.set_auto_level_gain(g);
+    }
     if let Some(g) = monitor_gain {
         state.playback.set_monitor_gain(g);
     }

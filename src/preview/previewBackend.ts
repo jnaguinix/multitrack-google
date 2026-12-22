@@ -170,6 +170,7 @@ export function createPreviewBackend() {
   let pitch = 0;
   let splitMono = false;
   let masterGain = 1;
+  let autoLevelGain = 1;
   let cueMasterGain = 0.708;
   let monitorGain = 1;
   let clickEnabled = false;
@@ -189,7 +190,7 @@ export function createPreviewBackend() {
   ];
   let callbacks = 0;
   let settings = { host: 'WASAPI', deviceName: null as string | null, sampleRate: 48000, bufferSize: null as number | null, testChannel: null as number | null };
-  let outputLevelSettings = { enabled: false, floorDb: -18, ceilingDb: -3, maxBoostDb: 9 };
+  let outputLevelSettings = { enabled: false, floorDb: -16, ceilingDb: -3, maxBoostDb: 36 };
 
   const sectionAt = (t: number) => sections.find((s) => t >= s.startSec && t < s.endSec) ?? null;
 
@@ -301,6 +302,7 @@ export function createPreviewBackend() {
       quantizeMode: quantize,
       splitMono,
       masterGain,
+      autoLevelGain,
       cueMasterGain,
       monitorGain,
       padActive: padState.activeMode,
@@ -500,6 +502,7 @@ export function createPreviewBackend() {
       if (a?.masterGain != null) masterGain = a.masterGain;
       if (a?.cueMasterGain != null) cueMasterGain = a.cueMasterGain;
       if (a?.monitorGain != null) monitorGain = a.monitorGain;
+      if (a?.autoLevelGain != null) autoLevelGain = a.autoLevelGain;
       return null;
     },
     audio_set_pitch: (a) => {
@@ -619,7 +622,7 @@ export function createPreviewBackend() {
         enabled: Boolean(next.enabled),
         floorDb: Number(next.floorDb ?? -18),
         ceilingDb: Number(next.ceilingDb ?? -3),
-        maxBoostDb: Number(next.maxBoostDb ?? 9),
+        maxBoostDb: Number(next.maxBoostDb ?? 36),
       };
       return outputLevelSettings;
     },

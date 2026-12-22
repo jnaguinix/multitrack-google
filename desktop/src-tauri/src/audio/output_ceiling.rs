@@ -13,7 +13,16 @@ const MAX_CEILING_DB: f32 = -0.5;
 const MIN_FLOOR_DB: f32 = -36.0;
 const MAX_FLOOR_DB: f32 = -6.0;
 const MIN_WINDOW_GAP_DB: f32 = 3.0;
-const MAX_BOOST_LIMIT_DB: f32 = 12.0;
+const MAX_BOOST_LIMIT_DB: f32 = 36.0;
+
+/// Ganancia lineal máxima permitida para el compensador automático de salida (+36 dB).
+/// Se mantiene separada de `MAX_GAIN` (faders manuales, +12 dB) y siempre pasa por `soft_limit_music`.
+pub const MAX_AUTO_LEVEL_GAIN: f32 = 64.0;
+
+#[inline]
+pub fn sanitize_auto_level_gain(value: f32) -> Option<f32> {
+    value.is_finite().then(|| value.clamp(0.0, MAX_AUTO_LEVEL_GAIN))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +46,7 @@ fn default_ceiling_db() -> f32 {
 }
 
 fn default_max_boost_db() -> f32 {
-    9.0
+    36.0
 }
 
 impl Default for OutputLevelSettings {
@@ -213,12 +222,12 @@ mod tests {
             enabled: true,
             floor_db: -2.0,
             ceiling_db: -3.0,
-            max_boost_db: 25.0,
+            max_boost_db: 50.0,
         }
         .sanitized();
         assert_eq!(s.ceiling_db, -3.0);
         assert_eq!(s.floor_db, -6.0);
-        assert_eq!(s.max_boost_db, 12.0);
+        assert_eq!(s.max_boost_db, 36.0);
     }
 
     #[test]

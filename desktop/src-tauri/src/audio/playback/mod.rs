@@ -14,7 +14,7 @@ use crate::audio::instrument_routing::{
 };
 use crate::audio::metronome::{MetronomeConfig, MetronomeEngine};
 use crate::audio::output::{resolve_output_config, stream_needs_reopen, AudioEngineState, AudioStreamStats};
-use crate::audio::output_ceiling::MusicCeilingSlot;
+use crate::audio::output_ceiling::{sanitize_auto_level_gain, MusicCeilingSlot};
 use crate::audio::pad::{PadConfig, PadControl};
 use crate::audio::pad_packs::PadPackBridge;
 use crate::audio::pitch::{new_pitch_shifter, PitchShifter};
@@ -112,6 +112,8 @@ pub struct PlaybackEngine {
     pub cue_master_gain: Arc<AtomicU32>,               // f32 bits
     /// Volumen general del envío «Aur.» (f32 bits).
     pub monitor_gain: Arc<AtomicU32>,
+    /// Ganancia automática de la «Ventana de salida» (0..=+36 dB, separada de los faders manuales).
+    pub auto_level_gain: Arc<AtomicU32>,
     /// Techo suave configurable solo para las salidas de música (sin tocar Click, Guía ni Monitor).
     pub music_ceiling: Arc<MusicCeilingSlot>,
     pub pitch_semitones: Arc<AtomicI32>,
@@ -163,6 +165,7 @@ impl PlaybackEngine {
             master_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             cue_master_gain: Arc::new(AtomicU32::new(0.708f32.to_bits())),
             monitor_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            auto_level_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             music_ceiling: Arc::new(MusicCeilingSlot::new()),
             pitch_semitones: Arc::new(AtomicI32::new(0)),
             pad: Arc::new(PadControl::new()),
@@ -1034,6 +1037,12 @@ impl PlaybackEngine {
         }
     }
 
+    pub fn set_auto_level_gain(&self, gain: f32) {
+        if let Some(g) = sanitize_auto_level_gain(gain) {
+            self.auto_level_gain.store(g.to_bits(), Ordering::SeqCst);
+        }
+    }
+
     pub async fn preload_project(&self, base_dir: &Path, project_id: &str, device_sample_rate: u32) -> Result<(), String> {
         let proj_dir = get_project_cache_dir(base_dir, project_id, device_sample_rate);
         if !proj_dir.exists() {
@@ -1265,6 +1274,7 @@ impl PlaybackEngine {
             master_gain: Arc::clone(&self.master_gain),
             cue_master_gain: Arc::clone(&self.cue_master_gain),
             monitor_gain: Arc::clone(&self.monitor_gain),
+            auto_level_gain: Arc::clone(&self.auto_level_gain),
             music_ceiling: Arc::clone(&self.music_ceiling),
             pitch_semitones: Arc::clone(&self.pitch_semitones),
             pad: Arc::clone(&self.pad),
