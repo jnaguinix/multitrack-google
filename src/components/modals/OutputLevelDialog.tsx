@@ -238,6 +238,9 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
 
           {showAdvanced && (
             <div className="mt-3 space-y-3">
+              <p className="text-[11px] text-neutral-400">
+                En audio digital, <strong className="text-neutral-200">0 dB</strong> es el máximo antes de distorsionar (no hay más arriba). Por eso el volumen normal suele estar entre −16 y −14 dB.
+              </p>
               <div>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
                   <span className="text-xs font-medium text-neutral-200">Piso (volumen mínimo)</span>

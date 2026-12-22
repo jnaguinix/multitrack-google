@@ -191,19 +191,22 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
                 </span>
                 <span className="lt-tile-dur">{padOnly ? 'Pad' : formatMmSs(durSec)}</span>
               </div>
-              {loudness && (
-                <div className="lt-tile-loud" data-tone={loudness.tone} title={loudness.title}>
-                  <span>{loudness.text}</span>
-                  {loudness.delta && <em>{loudness.delta}</em>}
-                </div>
-              )}
-              {levelAdj && levelAdj.status !== 'off' && levelAdj.status !== 'ok' && (
-                <div
-                  className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
-                  title={levelAdj.summary}
-                >
-                  {levelAdj.label}
-                </div>
+              {outputLevelSettings?.enabled ? (
+                levelAdj && levelAdj.status !== 'off' && levelAdj.status !== 'ok' && (
+                  <div
+                    className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
+                    title={levelAdj.summary}
+                  >
+                    {levelAdj.label}
+                  </div>
+                )
+              ) : (
+                loudness && !(loudness.delta === null && loudness.text.startsWith('Volumen ')) && (
+                  <div className="lt-tile-loud" data-tone={loudness.tone} title={loudness.title}>
+                    <span>{loudness.text}</span>
+                    {loudness.delta && <em>{loudness.delta}</em>}
+                  </div>
+                )
               )}
 
               {padOnly ? (
