@@ -186,7 +186,7 @@ const MainAutoBadge: React.FC<{ live: boolean; enabled: boolean; staticDb: numbe
   return (
     <div
       className="text-xs font-mono tabular-nums text-[var(--lt-accent)] leading-none"
-      title="Compensación automática activa sobre las salidas de música (fijo por canción + nivelador suave en vivo)"
+      title="Compensación automática fija de esta canción sobre las salidas de música (conserva todos los matices)"
     >
       Auto {formatPlainDb(rounded, { signed: true })}
     </div>

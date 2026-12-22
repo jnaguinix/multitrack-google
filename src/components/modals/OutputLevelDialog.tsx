@@ -92,7 +92,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
     <Dialog label="Emparejar volumen del Setlist" onClose={onClose} size="md" dismissOnBackdrop>
       <DialogHeader
         title="Emparejar volumen del Setlist"
-        description="Mantiene todas las canciones al mismo volumen objetivo (por canción y suavemente en vivo si mueves pistas). No cambia click, guía ni auriculares."
+        description="Ajusta un volumen fijo por canción para que entren parejas a tu consola conservando todos los matices. No cambia click, guía ni auriculares."
         icon={Gauge}
         onClose={onClose}
       />
@@ -118,7 +118,7 @@ export const OutputLevelDialog: React.FC<OutputLevelDialogProps> = ({
             </div>
             <p className="text-xs text-[var(--lt-mut)]">
               {settings.enabled
-                ? 'Se nivela por canción y se acompaña suavemente en vivo al mover pistas (el fader Main queda libre para fundidos).'
+                ? 'Ajuste fijo por canción (0 % CPU extra, respeta estrofas suaves y coros fuertes; el fader Main queda libre).'
                 : 'Apagado: cada canción suena a su volumen original.'}
             </p>
           </div>
