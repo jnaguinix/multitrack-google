@@ -21,9 +21,20 @@ use crate::audio::pitch::{new_pitch_shifter, PitchShifter};
 use crate::audio::resampler::TrackResampler;
 use crate::audio::routing::{self, RouteTable, RoutingSlot};
 
-/// Semitonos que se aplican a una pista: el tono del proyecto si su bus se transpone (música) y 0 si es click o guía.
-fn track_pitch(pitch: &AtomicI32, bus: &AtomicU8) -> i32 {
-    if TrackBus::from_u8(bus.load(Ordering::Relaxed)).transposes() {
+/// Determina si una categoría de instrumento debe cambiar de tono al transponer la canción.
+/// Batería y Percusión se conservan en su tono natural para evitar artefactos metálicos en bombos/platillos
+/// y ahorrar CPU en el hilo feeder.
+#[inline]
+pub(crate) fn category_transposes(category: RouteCategory) -> bool {
+    !matches!(category, RouteCategory::Bateria | RouteCategory::Percusion)
+}
+
+/// Semitonos que se aplican a una pista: el tono del proyecto si su bus y categoría se transponen
+/// (música armónica), y 0 si es click, guía, batería o percusión.
+fn track_pitch(pitch: &AtomicI32, bus: &AtomicU8, category: &AtomicU8) -> i32 {
+    if TrackBus::from_u8(bus.load(Ordering::Relaxed)).transposes()
+        && category_transposes(RouteCategory::from_u8(category.load(Ordering::Relaxed)))
+    {
         pitch.load(Ordering::Relaxed)
     } else {
         0
@@ -355,6 +366,16 @@ impl PlaybackEngine {
             };
             let bus_track = Arc::new(AtomicU8::new(initial_bus));
             let thread_bus = Arc::clone(&bus_track);
+            let initial_category = initial_ctl
+                .and_then(|c| c.category.as_deref())
+                .map(RouteCategory::from_id)
+                .unwrap_or_else(|| match TrackBus::from_u8(initial_bus) {
+                    TrackBus::CueClick => RouteCategory::Click,
+                    TrackBus::Guide => RouteCategory::Guia,
+                    _ => RouteCategory::Otros,
+                }) as u8;
+            let category_track = Arc::new(AtomicU8::new(initial_category));
+            let thread_category = Arc::clone(&category_track);
             // Handshake de seek: arrancan en la generación vigente para no bloquear la primera salida de
             // buffering con un contador atrasado.
             let initial_generation = self.seek_generation.load(Ordering::SeqCst);
@@ -417,7 +438,7 @@ impl PlaybackEngine {
                     let mut shifter: Option<PitchShifter> = new_pitch_shifter(
                         device_sample_rate,
                         channels_count,
-                        track_pitch(&thread_pitch, &thread_bus),
+                        track_pitch(&thread_pitch, &thread_bus, &thread_category),
                     );
 
                     let mut input_staging: Vec<Vec<f32>> = vec![Vec::with_capacity(chunk_frames * 4); channels_count];
@@ -440,7 +461,7 @@ impl PlaybackEngine {
                             shifter = new_pitch_shifter(
                                 device_sample_rate,
                                 channels_count,
-                                track_pitch(&thread_pitch, &thread_bus),
+                                track_pitch(&thread_pitch, &thread_bus, &thread_category),
                             );
                             delay_compensated = false;
                             // Ya no se empujará audio de la posición anterior: se confirma la generación
@@ -643,16 +664,7 @@ impl PlaybackEngine {
                 cue_gain: Arc::new(AtomicU32::new(initial_ctl.and_then(|c| c.cue_gain).map_or(1.0f32, sane_gain).to_bits())),
                 cue_muted: Arc::new(AtomicBool::new(initial_ctl.and_then(|c| c.cue_muted).unwrap_or(false))),
                 bus: bus_track,
-                category: Arc::new(AtomicU8::new(
-                    initial_ctl
-                        .and_then(|c| c.category.as_deref())
-                        .map(RouteCategory::from_id)
-                        .unwrap_or_else(|| match TrackBus::from_u8(initial_bus) {
-                            TrackBus::CueClick => RouteCategory::Click,
-                            TrackBus::Guide => RouteCategory::Guia,
-                            _ => RouteCategory::Otros,
-                        }) as u8,
-                )),
+                category: category_track,
                 consumer: Arc::new(std::sync::Mutex::new(consumer)),
                 stop_signal,
                 seek_request: seek_req,
@@ -953,10 +965,20 @@ impl PlaybackEngine {
     }
 
     /// Actualiza la categoría de instrumento de una pista (para el ruteo modular por salidas).
+    /// Si cambia entre una categoría que transpone y una que no (Batería/Percusión) con tono ≠ 0,
+    /// reposiciona en el mismo punto para que el feeder cree o retire su cambiador de tono.
     pub async fn set_track_category(&self, track_id: &str, category: &str) {
+        let mut needs_reseek = false;
         let tracks = self.tracks.lock().await;
         if let Some(trk) = tracks.iter().find(|t| t.track_id == track_id) {
-            trk.category.store(RouteCategory::from_id(category) as u8, Ordering::Relaxed);
+            let new_cat = RouteCategory::from_id(category);
+            let old_cat = RouteCategory::from_u8(trk.category.swap(new_cat as u8, Ordering::Relaxed));
+            needs_reseek = category_transposes(old_cat) != category_transposes(new_cat)
+                && trk.pitch_semitones.load(Ordering::Relaxed) != 0;
+        }
+        drop(tracks);
+        if needs_reseek {
+            self.seek_in_place().await;
         }
     }
 

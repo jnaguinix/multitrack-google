@@ -489,6 +489,7 @@
     #[test]
     fn test_el_click_y_la_guia_no_se_transponen() {
         let tono = AtomicI32::new(3);
+        let piano = std::sync::atomic::AtomicU8::new(RouteCategory::Piano as u8);
         for (bus, esperado) in [
             (TrackBus::Main, 3),
             (TrackBus::Both, 3),
@@ -496,7 +497,25 @@
             (TrackBus::Guide, 0),
         ] {
             let b = std::sync::atomic::AtomicU8::new(bus as u8);
-            assert_eq!(super::track_pitch(&tono, &b), esperado, "bus {}", bus.name());
+            assert_eq!(super::track_pitch(&tono, &b, &piano), esperado, "bus {}", bus.name());
+        }
+    }
+
+    #[test]
+    fn test_bateria_y_percusion_no_se_transponen() {
+        let tono = AtomicI32::new(-2);
+        let main = std::sync::atomic::AtomicU8::new(TrackBus::Main as u8);
+        for (cat, esperado) in [
+            (RouteCategory::Bateria, 0),
+            (RouteCategory::Percusion, 0),
+            (RouteCategory::Piano, -2),
+            (RouteCategory::Bajo, -2),
+            (RouteCategory::GuitarraElectrica, -2),
+            (RouteCategory::Pad, -2),
+            (RouteCategory::Loop, -2),
+        ] {
+            let c = std::sync::atomic::AtomicU8::new(cat as u8);
+            assert_eq!(super::track_pitch(&tono, &main, &c), esperado, "categoría {:?}", cat);
         }
     }
 
