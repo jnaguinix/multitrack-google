@@ -348,6 +348,8 @@ fn main() {
             omnitracks_desktop::audio::audio_reset_routing,
             omnitracks_desktop::audio::audio_save_routing_profile,
             omnitracks_desktop::audio::audio_delete_routing_profile,
+            omnitracks_desktop::audio::audio_get_output_level,
+            omnitracks_desktop::audio::audio_set_output_level,
             omnitracks_desktop::audio::audio_configure_song,
             omnitracks_desktop::audio::audio_preload_project,
             omnitracks_desktop::audio::audio_set_master_gains,

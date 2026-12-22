@@ -17,6 +17,13 @@ import { StatePoller } from './statePoller';
 import { sameTransport } from '../utils/transportEqual';
 import { NativeCacheManager, type CacheStatus, type NativeImportProgress } from './nativeCacheManager';
 import { INITIAL_NATIVE_TRANSPORT, snapshotToTransport } from './nativeTransport';
+import {
+  DEFAULT_OUTPUT_LEVEL_SETTINGS,
+  computeSongLevelAdjustment,
+  effectiveMasterGain,
+  sanitizeOutputLevelSettings,
+  type OutputLevelSettings,
+} from '../utils/outputLevelPolicy';
 
 export type { NativeImportProgress } from './nativeCacheManager';
 
@@ -82,6 +89,10 @@ const meterNow = (): number =>
 
 export class NativeAudioEngine {
   private currentProject: SongProject | null = null;
+  private outputLevelSettings: OutputLevelSettings = DEFAULT_OUTPUT_LEVEL_SETTINGS;
+  /** Factor automático congelado mientras suena una canción si llega una medición tardía de fondo. */
+  private frozenAutoGain: { projectId: string; linear: number } | null = null;
+  private deferredLoudnessProject: { projectId: string; loudness: SongProject['loudness'] } | null = null;
   /** Envío ordenado, por diferencias y autocorregido de los controles de la mezcla (ver `controlSync.ts`). */
   private readonly controlSync = new ControlSync({
     getInvoke: () => getInvoke() ?? undefined,
@@ -116,6 +127,7 @@ export class NativeAudioEngine {
   private playPendingProjectId: string | null = null;
 
   constructor() {
+    this.controlSync.setMasterGainResolver((project) => this.resolveEffectiveMasterGain(project));
     if (typeof window !== 'undefined' && (window as any).__TAURI__) {
       this.startPolling();
       this.setupEventListeners();
@@ -406,6 +418,7 @@ export class NativeAudioEngine {
     try {
       await invoke('audio_pause');
       this.refreshStateNow();
+      this.flushDeferredLoudness();
     } catch (err: any) {
       console.warn('[NativeAudioEngine] Error al pausar:', err);
     }
@@ -431,6 +444,7 @@ export class NativeAudioEngine {
       this.currentTransport.currentBar = 1;
       this.currentTransport.currentBeat = 1;
       this.notifyTransport();
+      this.flushDeferredLoudness();
     } catch (err: any) {
       console.warn('[NativeAudioEngine] Error al detener:', err);
     }
@@ -526,6 +540,84 @@ export class NativeAudioEngine {
   /** Espera el `audio_stop` pendiente de un cambio de canción (si lo hay). */
   private async settlePendingStop(): Promise<void> {
     while (this.pendingStop) await this.pendingStop;
+  }
+
+  private resolveEffectiveMasterGain(project: SongProject): number {
+    if (
+      this.outputLevelSettings.enabled &&
+      this.frozenAutoGain &&
+      this.frozenAutoGain.projectId === project.id
+    ) {
+      const manual =
+        typeof project.masterGain === 'number' && Number.isFinite(project.masterGain) && project.masterGain >= 0
+          ? project.masterGain
+          : 1.0;
+      return Math.max(0, Math.min(4.0, manual * this.frozenAutoGain.linear));
+    }
+    return effectiveMasterGain(project, this.outputLevelSettings);
+  }
+
+  private flushDeferredLoudness(): void {
+    const deferred = this.deferredLoudnessProject;
+    if (!deferred || !this.currentProject || this.currentProject.id !== deferred.projectId) {
+      this.deferredLoudnessProject = null;
+      this.frozenAutoGain = null;
+      return;
+    }
+    this.deferredLoudnessProject = null;
+    this.frozenAutoGain = null;
+    this.currentProject = { ...this.currentProject, loudness: deferred.loudness };
+    if (this.loadedProjectId === this.currentProject.id) {
+      this.controlSync.enqueue({
+        key: 'master',
+        cmd: 'audio_set_master_gains',
+        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+      });
+    }
+  }
+
+  /**
+   * Aplica la configuración explícita de la «Ventana de salida» (piso y techo).
+   * Nunca sobrescribe `this.currentProject` (evita pisar cambios recientes del fader manual).
+   */
+  public setOutputLevelSettings(settings: OutputLevelSettings): void {
+    this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
+    this.frozenAutoGain = null;
+    this.deferredLoudnessProject = null;
+    this.controlSync.setMasterGainResolver((project) => this.resolveEffectiveMasterGain(project));
+    if (this.currentProject && this.loadedProjectId === this.currentProject.id) {
+      this.controlSync.enqueue({
+        key: 'master',
+        cmd: 'audio_set_master_gains',
+        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+      });
+    }
+  }
+
+  /**
+   * Actualiza solo la medida de sonoridad llegada en segundo plano (`audio://loudness`).
+   * Si la canción ya está sonando, difiere el cambio hasta pausa/stop para evitar saltos mid-canción.
+   */
+  public notifyLoudnessUpdated(projectId: string, loudness: SongProject['loudness']): void {
+    if (!this.currentProject || this.currentProject.id !== projectId) return;
+    if (this.currentTransport.isPlaying && this.loadedProjectId === projectId) {
+      if (!this.frozenAutoGain) {
+        const prevLinear = computeSongLevelAdjustment(this.currentProject, this.outputLevelSettings).autoGainLinear;
+        this.frozenAutoGain = { projectId, linear: prevLinear };
+      }
+      this.deferredLoudnessProject = { projectId, loudness };
+      return;
+    }
+    this.frozenAutoGain = null;
+    this.deferredLoudnessProject = null;
+    this.currentProject = { ...this.currentProject, loudness };
+    if (this.loadedProjectId === projectId) {
+      this.controlSync.enqueue({
+        key: 'master',
+        cmd: 'audio_set_master_gains',
+        args: { masterGain: this.resolveEffectiveMasterGain(this.currentProject) },
+      });
+    }
   }
 
   /** Envía TODO el estado de la canción al motor (carga, importación, reapertura). */

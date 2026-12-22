@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, AlertTriangle, Play, RefreshCw, Sliders, Volume2 } from 'lucide-react';
 import type { SongProject, TransportState } from '../types/project';
+import type { OutputLevelSettings } from '../utils/outputLevelPolicy';
 import { useLiveMeters } from '../audio/liveMeters';
 import { logAsyncError } from '../utils/asyncErrors';
 import {
@@ -38,6 +39,7 @@ interface OutputsMonitorViewProps {
   project: SongProject | null;
   transport: TransportState;
   onOpenAudioSettings?: () => void;
+  outputLevelSettings?: OutputLevelSettings;
 }
 
 const DB_TICKS = [-48, -24, -12, -6, 0] as const;
@@ -46,9 +48,11 @@ const ChannelMeterBar: React.FC<{
   label: string;
   linear: number;
   clipped: boolean;
-}> = ({ label, linear, clipped }) => {
+  ceilingDb?: number | null;
+}> = ({ label, linear, clipped, ceilingDb }) => {
   const db = linearToDb(linear);
   const pct = dbToMeterPercent(db);
+  const ceilingPct = typeof ceilingDb === 'number' && Number.isFinite(ceilingDb) ? dbToMeterPercent(ceilingDb) : null;
   const hot = db >= -6;
   const peakClip = clipped || linear >= 1.0;
 
@@ -71,6 +75,13 @@ const ChannelMeterBar: React.FC<{
         <span className="pointer-events-none absolute inset-y-0 left-[50%] w-px bg-white/10" />
         <span className="pointer-events-none absolute inset-y-0 left-[75%] w-px bg-white/15" />
         <span className="pointer-events-none absolute inset-y-0 left-[87.5%] w-px bg-amber-400/30" />
+        {ceilingPct !== null && (
+          <span
+            className="pointer-events-none absolute inset-y-0 w-0.5 bg-amber-300/90 shadow-[0_0_6px_rgba(252,211,77,0.65)]"
+            style={{ left: `${ceilingPct.toFixed(1)}%` }}
+            title={`Techo de música: ${ceilingDb} dB`}
+          />
+        )}
       </div>
       <span
         className={`w-14 shrink-0 text-right text-[11px] font-mono tabular-nums ${
@@ -100,9 +111,11 @@ const ChannelMeterBar: React.FC<{
 const OutputBlockMeters = memo(function OutputBlockMeters({
   channels,
   isPlaying,
+  ceilingDb,
 }: {
   channels: number[];
   isPlaying: boolean;
+  ceilingDb?: number | null;
 }) {
   const meters = useLiveMeters(isPlaying);
   const outputs = meters.nativeBuses?.outputs ?? [];
@@ -117,6 +130,7 @@ const OutputBlockMeters = memo(function OutputBlockMeters({
           label={isStereo ? (idx === 0 ? `Out ${ch + 1} L` : `Out ${ch + 1} R`) : `Out ${ch + 1}`}
           linear={outputs[ch] ?? 0}
           clipped={Boolean(clips[ch])}
+          ceilingDb={ceilingDb}
         />
       ))}
       <div className="flex items-center gap-2.5 pt-0.5">
@@ -137,6 +151,7 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
   project,
   transport,
   onOpenAudioSettings,
+  outputLevelSettings,
 }) => {
   const invoke = (window as Window & { __TAURI__?: { core: { invoke: Invoke } } }).__TAURI__?.core.invoke;
   const [config, setConfig] = useState<AudioConfigDto | null>(null);
@@ -414,7 +429,15 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
                   </div>
 
                   {/* Vúmetros en vivo por canal físico */}
-                  <OutputBlockMeters channels={block.channels} isPlaying={transport.isPlaying} />
+                  <OutputBlockMeters
+                    channels={block.channels}
+                    isPlaying={transport.isPlaying}
+                    ceilingDb={
+                      outputLevelSettings?.enabled && block.items.some((c) => !isCueCategory(c))
+                        ? outputLevelSettings.ceilingDb
+                        : null
+                    }
+                  />
 
                   {/* Etiquetas de categorías ruteadas */}
                   <div className="flex flex-wrap gap-1.5 pt-1">

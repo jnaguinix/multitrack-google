@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Flag,
+  Gauge,
   RotateCcw,
   Sliders,
   Radio,
@@ -32,6 +33,7 @@ import { SECTION_TEMPLATES } from '../utils/sectionTemplates';
 import { MenuItem, MenuLabel, PopoverMenu } from './ui/Menu';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/Dialog';
 import { useSetlistMeta } from '../hooks/useSetlistMeta';
+import { formatWindowBadge, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 
 interface SetlistPageViewProps {
   project: SongProject | null;
@@ -100,6 +102,9 @@ interface SetlistPageViewProps {
   onSetSongTransition: (songId: string, mode: SetlistTransitionMode | undefined) => void;
   /** Añade una sección de plantilla (Intro, Verso 1, Coro…) en la posición del cursor. */
   onAddSectionTemplate: (templateKey: string) => void;
+  /** Ajustes de la ventana de salida (piso y techo en dB). */
+  outputLevelSettings?: OutputLevelSettings;
+  onOpenOutputLevel?: () => void;
 }
 
 function songDuration(song: SongProject): number {
@@ -160,6 +165,8 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   onDeletePadPack,
   onResetMixer,
   onStartLive,
+  outputLevelSettings,
+  onOpenOutputLevel,
   onSetSongTransition,
   onAddSectionTemplate,
   onChangeBpm,
@@ -453,6 +460,19 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
               <RotateCcw size={15} />
             </button>
           )}
+          {onOpenOutputLevel && outputLevelSettings && (
+            <button
+              type="button"
+              onClick={onOpenOutputLevel}
+              className={`lt-control inline-flex items-center gap-1.5 text-xs ${
+                outputLevelSettings.enabled ? 'text-emerald-300 border-emerald-500/40' : 'text-neutral-300'
+              }`}
+              title="Configurar piso y techo de volumen para las salidas de música del Setlist"
+            >
+              <Gauge size={14} aria-hidden="true" />
+              <span>{formatWindowBadge(outputLevelSettings)}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onStartLive}
@@ -503,6 +523,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
           onDropLibrarySong={onAddToSetlist}
           onAddSong={openPicker}
           onSetTransition={onSetSongTransition}
+          outputLevelSettings={outputLevelSettings}
         />
       </div>
 

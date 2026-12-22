@@ -189,6 +189,7 @@ export function createPreviewBackend() {
   ];
   let callbacks = 0;
   let settings = { host: 'WASAPI', deviceName: null as string | null, sampleRate: 48000, bufferSize: null as number | null, testChannel: null as number | null };
+  let outputLevelSettings = { enabled: false, floorDb: -18, ceilingDb: -3, maxBoostDb: 9 };
 
   const sectionAt = (t: number) => sections.find((s) => t >= s.startSec && t < s.endSec) ?? null;
 
@@ -611,6 +612,17 @@ export function createPreviewBackend() {
             },
           ],
     audio_get_routing: (a) => routingInfo(a?.deviceName ?? null, a?.host ?? settings.host ?? 'WASAPI'),
+    audio_get_output_level: () => outputLevelSettings,
+    audio_set_output_level: (a) => {
+      const next = (a?.settings as typeof outputLevelSettings | undefined) ?? outputLevelSettings;
+      outputLevelSettings = {
+        enabled: Boolean(next.enabled),
+        floorDb: Number(next.floorDb ?? -18),
+        ceilingDb: Number(next.ceilingDb ?? -3),
+        maxBoostDb: Number(next.maxBoostDb ?? 9),
+      };
+      return outputLevelSettings;
+    },
     audio_set_routing: (a) => {
       const hostName = String(a?.host ?? settings.host ?? 'WASAPI');
       const name = a?.deviceName ?? null;

@@ -19,6 +19,7 @@ import { getSongWaveformPeaks } from '../utils/songWaveform';
 import { isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex, subdivisionBadge } from '../utils/padSong';
 import { resolveTransition, TRANSITION_LABELS } from '../utils/setlistTransition';
 import { describeLoudness, setlistReferenceLufs } from '../utils/loudness';
+import { computeSongLevelAdjustment, effectiveMasterGain, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 import { formatMmSs } from './TransportDeck';
 import { MenuItem, MenuLabel, MenuSeparator, PopoverMenu } from './ui/Menu';
 
@@ -49,6 +50,7 @@ interface SetlistStripProps {
   onDropLibrarySong: (songId: string) => void;
   onAddSong: () => void;
   onSetTransition: (songId: string, mode: SetlistTransitionMode | undefined) => void;
+  outputLevelSettings?: OutputLevelSettings;
 }
 
 const BARS = 22;
@@ -112,12 +114,21 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
   onDropLibrarySong,
   onAddSong,
   onSetTransition,
+  outputLevelSettings,
 }) => {
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
 
-  // Sonoridad de cada canción frente a la mediana del setlist (lo que suena: referencia medida + volumen master).
-  const loudnessReference = useMemo(() => setlistReferenceLufs(songs), [songs]);
-  const loudnessOf = (song: SongProject) => describeLoudness(song, loudnessReference);
+  // Sonoridad de cada canción frente a la mediana del setlist. Cuando la Ventana de salida está activa,
+  // se evalúa con el nivel ya ajustado para no mostrar alertas contradictorias («Más suave» + «Auto +6 dB»).
+  const effectiveSongs = useMemo(
+    () =>
+      outputLevelSettings?.enabled
+        ? songs.map((s) => ({ ...s, masterGain: effectiveMasterGain(s, outputLevelSettings) }))
+        : songs,
+    [songs, outputLevelSettings]
+  );
+  const loudnessReference = useMemo(() => setlistReferenceLufs(effectiveSongs), [effectiveSongs]);
+  const loudnessOf = (idx: number) => describeLoudness(effectiveSongs[idx], loudnessReference);
 
   return (
     <div className="lt-strip-row" role="group" aria-label="Canciones del setlist">
@@ -129,7 +140,11 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
         const hasOwnTransition = Boolean(song.transitionToNext);
         const padOnly = isPadOnlySong(song);
         const durSec = songDuration(song);
-        const loudness = loudnessOf(song);
+        const loudness = loudnessOf(idx);
+        const levelAdj =
+          outputLevelSettings?.enabled && !padOnly
+            ? computeSongLevelAdjustment(song, outputLevelSettings)
+            : null;
 
         return (
           <React.Fragment key={song.id}>
@@ -180,6 +195,14 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
                 <div className="lt-tile-loud" data-tone={loudness.tone} title={loudness.title}>
                   <span>{loudness.text}</span>
                   {loudness.delta && <em>{loudness.delta}</em>}
+                </div>
+              )}
+              {levelAdj && levelAdj.status !== 'off' && levelAdj.status !== 'ok' && (
+                <div
+                  className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
+                  title={levelAdj.summary}
+                >
+                  Auto {levelAdj.label}
                 </div>
               )}
 
