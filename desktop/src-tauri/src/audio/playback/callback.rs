@@ -73,6 +73,7 @@ pub struct CallbackShared {
     pub cue_master_gain: Arc<AtomicU32>,
     pub monitor_gain: Arc<AtomicU32>,
     pub auto_level_gain: Arc<AtomicU32>,
+    pub live_level_gain: Arc<AtomicU32>,
     pub music_ceiling: Arc<MusicCeilingSlot>,
     pub pitch_semitones: Arc<AtomicI32>,
     pub pad: Arc<PadControl>,
@@ -221,6 +222,7 @@ impl BlockMixer {
         if !s.is_playing.load(Ordering::Relaxed) {
             if !pad_synth.has_active_tail() {
                 live_leveler.reset();
+                s.live_level_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
                 data.fill(0.0);
                 return;
             }
@@ -711,8 +713,10 @@ impl BlockMixer {
             }
             let block_power = if frames > 0 { power_sum / frames as f32 } else { 0.0 };
             let (lg0, lg1) = live_leveler.advance_block(block_power, peak, frames, sample_rate, level_cfg);
+            s.live_level_gain.store(lg1.to_bits(), Ordering::Relaxed);
             (lg0, (lg1 - lg0) * inv_frames)
         } else {
+            s.live_level_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
             (1.0, 0.0)
         };
         let live_active = (live0 - 1.0).abs() > 1e-4 || d_live.abs() > 1e-7;

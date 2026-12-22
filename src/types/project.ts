@@ -182,4 +182,6 @@ export interface MetersSnapshot {
   master: TrackMeterReading;
   /** Solo en escritorio: niveles medidos por bus. Si falta, las vistas usan su estimación de siempre. */
   nativeBuses?: NativeBusLevels | null;
+  /** Factor total activo del emparejado automático (`autoLevelGain * liveLevelGain`), para mostrarlo en Main. */
+  autoLevelGain?: number;
 }

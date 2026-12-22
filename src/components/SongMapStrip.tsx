@@ -23,9 +23,19 @@ export const SongMapStrip: React.FC<Props> = ({ project, transport, onSeekSecond
   const totalDurationSec = useMemo(() => {
     const secPerBar = (60 / (project.bpm || 120)) * (project.beatsPerBar || 4);
     return Math.max(1, transport.totalDurationSec || project.durationSec || project.totalBars * secPerBar);
-  }, [project, transport.totalDurationSec]);
+  }, [project.bpm, project.beatsPerBar, project.durationSec, project.totalBars, transport.totalDurationSec]);
 
-  const peaks = useMemo(() => getSongWaveformPeaks(project, totalDurationSec), [project, totalDurationSec]);
+  // Evita recalcular 380×N picos y redibujar el canvas en cada píxel al arrastrar un fader (eliminaba fluidez en Mezcla).
+  const waveKey = `${project.id}|${totalDurationSec}|${project.tracks
+    .map((t) => `${t.id}:${t.muted ? 1 : 0}:${t.soloed ? 1 : 0}:${t.peaks?.length ?? 0}`)
+    .join(',')}`;
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const peaks = useMemo(
+    () => getSongWaveformPeaks(projectRef.current, totalDurationSec),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [waveKey],
+  );
   const sections = useMemo(
     () => [...project.sections].sort((a, b) => a.startTimeSec - b.startTimeSec),
     [project.sections],

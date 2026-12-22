@@ -17,6 +17,7 @@ import {
   computeSongLevelAdjustment,
   formatPlainDb,
   formatWindowBadge,
+  linearToDb,
   type OutputLevelSettings,
 } from '../utils/outputLevelPolicy';
 import {
@@ -169,6 +170,29 @@ const FaderLevelMeters: React.FC<{ live: boolean; levelsOf: (m: MetersSnapshot) 
   );
 };
 
+/** Hoja reactiva de 20 fps para mostrar en Main cuánto compensa el nivelador automático en vivo (sin re-renderizar Mezcla). */
+const MainAutoBadge: React.FC<{ live: boolean; enabled: boolean; staticDb: number }> = ({
+  live,
+  enabled,
+  staticDb,
+}) => {
+  const meters = useLiveMeters(live && enabled);
+  if (!enabled) return null;
+  const liveDb =
+    live && typeof meters.autoLevelGain === 'number' && meters.autoLevelGain > 0
+      ? linearToDb(meters.autoLevelGain)
+      : staticDb;
+  const rounded = Math.abs(liveDb) < 0.05 ? 0 : liveDb;
+  return (
+    <div
+      className="text-xs font-mono tabular-nums text-[var(--lt-accent)] leading-none"
+      title="Compensación automática activa sobre las salidas de música (fijo por canción + nivelador suave en vivo)"
+    >
+      Auto {formatPlainDb(rounded, { signed: true })}
+    </div>
+  );
+};
+
 const StudioFader: React.FC<StudioFaderProps> = ({
   name,
   gain,
@@ -177,16 +201,15 @@ const StudioFader: React.FC<StudioFaderProps> = ({
   onChangeGain,
 }) => {
   const faderRef = useRef<HTMLDivElement | null>(null);
+  const dragRectRef = useRef<DOMRect | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const safeGain = Number.isFinite(gain) ? gain : 1.0;
   const db = gainToDb(safeGain);
   const posPct = posFromDb(db) * 100;
 
   const updateFromClientY = (clientY: number) => {
-    const el = faderRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.height <= 0) return;
+    const rect = dragRectRef.current ?? faderRef.current?.getBoundingClientRect() ?? null;
+    if (!rect || rect.height <= 0) return;
     const rawPos = 1 - (clientY - rect.top) / rect.height;
     const clampedPos = Math.max(0, Math.min(1, rawPos));
     let nextDb = dbFromPos(clampedPos);
@@ -194,7 +217,9 @@ const StudioFader: React.FC<StudioFaderProps> = ({
       nextDb = 0;
     }
     const roundedDb = !isFinite(nextDb) ? -Infinity : Math.round(nextDb * 10) / 10;
-    onChangeGain(dbToGain(roundedDb));
+    const nextGain = dbToGain(roundedDb);
+    if (nextGain === safeGain) return;
+    onChangeGain(nextGain);
   };
 
   return (
@@ -215,6 +240,7 @@ const StudioFader: React.FC<StudioFaderProps> = ({
           className="lt-fader"
           onPointerDown={(e) => {
             activePointerIdRef.current = e.pointerId;
+            dragRectRef.current = e.currentTarget.getBoundingClientRect();
             try {
               e.currentTarget.setPointerCapture(e.pointerId);
             } catch {
@@ -232,6 +258,7 @@ const StudioFader: React.FC<StudioFaderProps> = ({
           }}
           onPointerUp={(e) => {
             activePointerIdRef.current = null;
+            dragRectRef.current = null;
             try {
               if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                 e.currentTarget.releasePointerCapture(e.pointerId);
@@ -242,9 +269,11 @@ const StudioFader: React.FC<StudioFaderProps> = ({
           }}
           onPointerCancel={() => {
             activePointerIdRef.current = null;
+            dragRectRef.current = null;
           }}
           onLostPointerCapture={() => {
             activePointerIdRef.current = null;
+            dragRectRef.current = null;
           }}
           onDoubleClick={() => onChangeGain(1.0)} // 0.0 dB
           onKeyDown={(e) => {
@@ -672,6 +701,11 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
             <div className="lt-cap" />
             <div className="lt-name">Main L/R</div>
             <div className="lt-sub">Salida principal</div>
+            <MainAutoBadge
+              live={live}
+              enabled={Boolean(outputLevelSettings?.enabled && !padOnly)}
+              staticDb={outputAdj?.autoGainDb ?? 0}
+            />
 
             <StudioFader
               name="Main L/R"

@@ -195,8 +195,8 @@ impl LiveMusicLeveler {
         let safe_power = if block_power.is_finite() && block_power > 0.0 { block_power } else { 0.0 };
         let safe_peak = if block_peak.is_finite() && block_peak > 0.0 { block_peak } else { 0.0 };
 
-        // Ventana RMS suave (~250 ms).
-        let rms_alpha = time_alpha(dt, 0.25);
+        // Ventana RMS ágil (~150 ms) para responder rápido al mover faders sin perder suavidad.
+        let rms_alpha = time_alpha(dt, 0.15);
         self.env_power = if self.env_power <= 0.0 {
             safe_power
         } else {
@@ -221,9 +221,9 @@ impl LiveMusicLeveler {
         let tau = if self.env_power <= LIVE_GATE_POWER {
             2.5
         } else if target_gain < g0 {
-            0.35
+            0.20
         } else {
-            0.90
+            0.50
         };
         let gain_alpha = time_alpha(dt, tau);
         let next = (g0 + (target_gain - g0) * gain_alpha).clamp(LIVE_MIN_GAIN, LIVE_MAX_GAIN);
