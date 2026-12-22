@@ -12,10 +12,13 @@ interface TopBarProps {
   onOpenImportModal: () => void;
 }
 
+/** Ocultada temporalmente a petición del usuario; cambiar a `true` para volver a mostrar «Arreglo». */
+export const SHOW_ARRANGER_VIEW = false;
+
 const NAV_ITEMS: { id: WorkspaceView; label: string }[] = [
   { id: 'setlist', label: 'Setlist' },
   { id: 'live', label: 'En vivo' },
-  { id: 'arranger', label: 'Arreglo' },
+  ...(SHOW_ARRANGER_VIEW ? [{ id: 'arranger' as WorkspaceView, label: 'Arreglo' }] : []),
   { id: 'mixer', label: 'Mezcla' },
   { id: 'outputs', label: 'Salidas' },
   { id: 'library', label: 'Biblioteca' },

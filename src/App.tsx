@@ -36,7 +36,7 @@ import { usePadPacks } from './hooks/usePadPacks';
 import { syncProjectSidecarNow } from './storage/projectDb';
 import { projectSaves } from './storage/projectSaves';
 import { SetlistTransitionMode, SongProject, TransportState } from './types/project';
-import { TopBar, WorkspaceView } from './components/TopBar';
+import { SHOW_ARRANGER_VIEW, TopBar, WorkspaceView } from './components/TopBar';
 import { TransportDeck } from './components/TransportDeck';
 import { OutputsMonitorView } from './components/OutputsMonitorView';
 import { SetlistPageView } from './components/SetlistPageView';
@@ -93,7 +93,7 @@ function getInitialViewFromHash(): WorkspaceView {
   if (
     hash === 'setlist' ||
     hash === 'live' ||
-    hash === 'arranger' ||
+    (SHOW_ARRANGER_VIEW && hash === 'arranger') ||
     hash === 'mixer' ||
     hash === 'library'
   ) {
