@@ -5,7 +5,8 @@ import {
   OUTPUT_LEVEL_PRESETS,
   applyMixLiftDb,
   captureMixLiftUndo,
-  computeLiveUpwardTrimAutoGain,
+  computeLiveAdjustedLevel,
+  computeMixDeltaDb,
   computeSongLevelAdjustment,
   dbToLinear,
   effectiveMasterGain,
@@ -277,32 +278,49 @@ assertNoJargon(formatWindowBadge(active));
   }
 }
 
-// 14. Recorte instantáneo de `autoLevelGain` al subir faders en vivo (evita sobrecargar un +23 dB)
+// 14. Compensación inmediata bidireccional (subir Y bajar faders en vivo sin parar ni perder matices)
 {
   const baseTracks = [
-    { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: dbToLinear(-20), pan: 0, muted: false, soloed: false },
-    { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: dbToLinear(-20), pan: 0, muted: false, soloed: false },
-    { id: 'c1', name: 'Click', role: 'click', bus: 'cue', gain: 1.0, pan: 0, muted: false, soloed: false },
+    { id: 't1', name: 'Piano', role: 'keys', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false, peaks: [0.4, 0.5] },
+    { id: 't2', name: 'Bajo', role: 'bass', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false, peaks: [0.4, 0.5] },
+    { id: 'c1', name: 'Click', role: 'click', bus: 'cue', gain: 1.0, pan: 0, muted: false, soloed: false, peaks: [0.8] },
   ] as unknown as SongProject['tracks'];
-  const baseAuto = dbToLinear(23); // +23 dB (~14.1x)
+  const baseLoudness = {
+    integratedLufs: -16,
+    truePeakDbtp: -4,
+    loudnessRangeLu: 6,
+    samplePeakDbfs: -4,
+    durationSec: 200,
+    tracksMeasured: 2,
+    signature: 'sig-live',
+    referenceVersion: 2,
+    analyzedAt: 1,
+  };
+  const strongPreset = { enabled: true, ...OUTPUT_LEVEL_PRESETS[2] }; // Fuerte: objetivo −14 dB, techo −1 dB
 
-  // Subir ambos faders +20 dB (de −20 a 0 dB): el aumento automático baja de +23 dB a ~+3 dB al instante.
-  const allUp = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, gain: 1.0 }));
-  const trimmedAll = computeLiveUpwardTrimAutoGain(baseTracks, allUp, baseAuto);
-  assert.ok(Math.abs(linearToDb(trimmedAll) - 3.0) < 0.2, `esperaba ~+3 dB, obtuve ${linearToDb(trimmedAll)}`);
+  // En base (−16 / −4): sube +2,0 dB hasta −14 dB.
+  const atBase = computeLiveAdjustedLevel({ tracks: baseTracks, loudness: baseLoudness }, baseTracks, strongPreset);
+  assert.ok(Math.abs(atBase.autoGainDb - 2.0) < 0.05);
 
-  // Subir solo Piano +15 dB: recorta parcialmente para no estallar el techo, pero Piano sigue destacando.
-  const pianoUp = baseTracks.map((t) => (t.id === 't1' ? { ...t, gain: dbToLinear(-5) } : t));
-  const trimmedOne = computeLiveUpwardTrimAutoGain(baseTracks, pianoUp, baseAuto);
-  assert.ok(trimmedOne < baseAuto && trimmedOne > 1.0, `esperaba recorte parcial, obtuve ${trimmedOne}`);
+  // Bajar TODOS los faders −20 dB de golpe en vivo: compensa al instante a +22,0 dB (sin parar).
+  const allDown = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, gain: dbToLinear(-20) }));
+  const deltaDown = computeMixDeltaDb(baseTracks, allDown);
+  assert.ok(deltaDown !== null && Math.abs(deltaDown - -20) < 0.05);
+  const adjDown = computeLiveAdjustedLevel({ tracks: allDown, loudness: baseLoudness }, baseTracks, strongPreset);
+  assert.ok(Math.abs(adjDown.autoGainDb - 22.0) < 0.1, `esperaba +22 dB al bajar −20 dB, obtuve ${adjDown.autoGainDb}`);
 
-  // Bajar o mutear pistas: NUNCA sube el automático en vivo (respeta matices y mutes).
-  const oneMuted = baseTracks.map((t) => (t.id === 't1' ? { ...t, muted: true } : t));
-  assert.equal(computeLiveUpwardTrimAutoGain(baseTracks, oneMuted, baseAuto), baseAuto);
+  // Subir TODOS los faders +10 dB de golpe en vivo: recorta al instante a −8,0 dB (respeta objetivo y techo).
+  const allUp = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, gain: dbToLinear(10) }));
+  const adjUp = computeLiveAdjustedLevel({ tracks: allUp, loudness: baseLoudness }, baseTracks, strongPreset);
+  assert.ok(Math.abs(adjUp.autoGainDb - -8.0) < 0.1, `esperaba −8 dB al subir +10 dB, obtuve ${adjUp.autoGainDb}`);
 
-  // Subir Click no afecta la música.
+  // Mover Click NO cambia la compensación de música.
   const clickUp = baseTracks.map((t) => (t.id === 'c1' ? { ...t, gain: 2.0 } : t));
-  assert.equal(computeLiveUpwardTrimAutoGain(baseTracks, clickUp, baseAuto), baseAuto);
+  assert.equal(computeMixDeltaDb(baseTracks, clickUp), 0);
+
+  // Mutear todas las pistas de música: delta null (silencio sigue siendo silencio).
+  const allMuted = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, muted: true }));
+  assert.equal(computeMixDeltaDb(baseTracks, allMuted), null);
 }
 
 console.log('outputLevelPolicy: OK (14 casos)');

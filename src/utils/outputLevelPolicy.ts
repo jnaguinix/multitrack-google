@@ -469,32 +469,82 @@ export function applyMixLiftDb(song: SongProject, liftDb: number): SongProject {
   };
 }
 
+/** Peso aproximado de energía de una pista a partir de sus picos en caché (1.0 si no hay picos). */
+function trackPeakWeight(t: SongProject['tracks'][number]): number {
+  const peaks = t.peaks;
+  if (!peaks || peaks.length === 0) return 1.0;
+  let sumSq = 0;
+  let count = 0;
+  for (let i = 0; i < peaks.length; i++) {
+    const v = peaks[i];
+    if (Number.isFinite(v) && v > 0) {
+      sumSq += v * v;
+      count++;
+    }
+  }
+  if (count === 0) return 1.0;
+  return Math.max(0.05, Math.sqrt(sumSq / count));
+}
+
 /**
- * Recorte inmediato (sin leer disco) de `autoLevelGain` cuando el usuario **sube** uno o más
- * faders de música en vivo mientras la canción tiene un aumento automático activo (`baseAutoLinear > 1`).
+ * Estima en dB cuánto subió o bajó la suma de música al mover faders, mutes o `Int.` respecto a la mezcla
+ * con la que se midió `song.loudness` (sin analizar el audio en vivo, así que conserva 100 % los matices).
  *
- * - Evita que subir un instrumento encima de un `+23 dB` sature el techo o «estalle» el sonido.
- * - Solo reduce el aumento automático si la energía de los faders activos **crece**; nunca lo sube
- *   al bajar o mutear pistas (para no pelear con el operador ni aplastar los matices).
- * - Nunca baja de `1.0` (`0 dB`) ni supera `baseAutoLinear`.
+ * - Si todas las pistas suben o bajan exactamente `X dB`, devuelve exactamente `X dB` (0,00 dB de error).
+ * - Pondera cada pista por su energía en caché (`peaks`) para no sobre-compensar pistas suaves.
+ * - Devuelve `null` si no queda ninguna pista activa (silencio total).
  */
-export function computeLiveUpwardTrimAutoGain(
+export function computeMixDeltaDb(
   baseTracks: readonly SongProject['tracks'][number][],
-  nowTracks: readonly SongProject['tracks'][number][],
-  baseAutoLinear: number
-): number {
-  if (!Number.isFinite(baseAutoLinear) || baseAutoLinear <= 1.01) return Math.max(0.01, baseAutoLinear || 1.0);
+  nowTracks: readonly SongProject['tracks'][number][]
+): number | null {
   let baseEnergy = 0;
   for (const t of baseTracks) {
-    if (isLiftableMusicTrack(t)) baseEnergy += t.gain * t.gain;
+    if (!isLiftableMusicTrack(t)) continue;
+    const e = t.gain * trackPeakWeight(t);
+    baseEnergy += e * e;
   }
   let nowEnergy = 0;
   for (const t of nowTracks) {
-    if (isLiftableMusicTrack(t)) nowEnergy += t.gain * t.gain;
+    if (!isLiftableMusicTrack(t)) continue;
+    const e = t.gain * trackPeakWeight(t);
+    nowEnergy += e * e;
   }
-  if (baseEnergy <= 1e-8 || nowEnergy <= baseEnergy * 1.02) {
-    return baseAutoLinear;
+  if (baseEnergy <= 1e-10 || nowEnergy <= 1e-10) return null;
+  return 10 * Math.log10(nowEnergy / baseEnergy);
+}
+
+/**
+ * Calcula al instante (sin parar ni leer disco) el ajuste automático de salida tras mover faders/mutes en vivo,
+ * desplazando la medida real de la canción en el mismo `deltaDb` que cambiaron los faders activos.
+ *
+ * - Funciona en ambos sentidos (al subir **y** al bajar faders de golpe en vivo) sin tener que dar Stop.
+ * - Solo depende de la posición de los faders, nunca de si la canción está en estrofa suave o coro fuerte:
+ *   cuando no tocas faders la ganancia queda 100 % fija y conserva todos los matices.
+ */
+export function computeLiveAdjustedLevel(
+  song: Pick<SongProject, 'tracks' | 'loudness'>,
+  baseTracks: readonly SongProject['tracks'][number][],
+  settings: OutputLevelSettings
+): SongLevelAdjustment {
+  if (!settings.enabled || !song.loudness) {
+    return computeSongLevelAdjustment(song, settings);
   }
-  const energyRatio = Math.sqrt(nowEnergy / baseEnergy);
-  return clamp(baseAutoLinear / energyRatio, 1.0, baseAutoLinear);
+  const deltaDb = computeMixDeltaDb(baseTracks, song.tracks);
+  if (deltaDb === null || Math.abs(deltaDb) < 0.05) {
+    return computeSongLevelAdjustment(song, settings);
+  }
+  const shiftedLoudness = {
+    ...song.loudness,
+    integratedLufs: finite(song.loudness.integratedLufs)
+      ? song.loudness.integratedLufs + deltaDb
+      : song.loudness.integratedLufs,
+    truePeakDbtp: finite(song.loudness.truePeakDbtp)
+      ? song.loudness.truePeakDbtp + deltaDb
+      : song.loudness.truePeakDbtp,
+    samplePeakDbfs: finite(song.loudness.samplePeakDbfs)
+      ? song.loudness.samplePeakDbfs + deltaDb
+      : song.loudness.samplePeakDbfs,
+  };
+  return computeSongLevelAdjustment({ loudness: shiftedLoudness }, settings);
 }
