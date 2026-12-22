@@ -19,6 +19,7 @@ import { getSongWaveformPeaks } from '../utils/songWaveform';
 import { isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex, subdivisionBadge } from '../utils/padSong';
 import { resolveTransition, TRANSITION_LABELS } from '../utils/setlistTransition';
 import { describeLoudness, setlistReferenceLufs } from '../utils/loudness';
+import { computeSongLevelAdjustment, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 import { formatMmSs } from './TransportDeck';
 import { MenuItem, MenuLabel, MenuSeparator, PopoverMenu } from './ui/Menu';
 
@@ -49,6 +50,7 @@ interface SetlistStripProps {
   onDropLibrarySong: (songId: string) => void;
   onAddSong: () => void;
   onSetTransition: (songId: string, mode: SetlistTransitionMode | undefined) => void;
+  outputLevelSettings?: OutputLevelSettings;
 }
 
 const BARS = 22;
@@ -112,6 +114,7 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
   onDropLibrarySong,
   onAddSong,
   onSetTransition,
+  outputLevelSettings,
 }) => {
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
 
@@ -130,6 +133,10 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
         const padOnly = isPadOnlySong(song);
         const durSec = songDuration(song);
         const loudness = loudnessOf(song);
+        const levelAdj =
+          outputLevelSettings?.enabled && !padOnly
+            ? computeSongLevelAdjustment(song, outputLevelSettings)
+            : null;
 
         return (
           <React.Fragment key={song.id}>
@@ -180,6 +187,14 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
                 <div className="lt-tile-loud" data-tone={loudness.tone} title={loudness.title}>
                   <span>{loudness.text}</span>
                   {loudness.delta && <em>{loudness.delta}</em>}
+                </div>
+              )}
+              {levelAdj && levelAdj.status !== 'off' && levelAdj.status !== 'ok' && (
+                <div
+                  className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
+                  title={levelAdj.summary}
+                >
+                  Auto {levelAdj.label}
                 </div>
               )}
 

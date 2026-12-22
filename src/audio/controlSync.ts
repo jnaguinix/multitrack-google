@@ -138,7 +138,11 @@ function metronomeConfig(project: SongProject) {
  * Órdenes necesarias para pasar de `prev` a `next`. Con `prev = null` devuelve todo (carga completa).
  * Cada orden de pista lleva solo los campos que cambiaron.
  */
-export function diffProjectControls(prev: SongProject | null, next: SongProject): ControlOp[] {
+export function diffProjectControls(
+  prev: SongProject | null,
+  next: SongProject,
+  masterGainOf?: (project: SongProject) => number
+): ControlOp[] {
   const ops: ControlOp[] = [];
 
   // Cabecera de la canción (tempo, compás, cuantización, secciones)
@@ -162,10 +166,11 @@ export function diffProjectControls(prev: SongProject | null, next: SongProject)
   }
 
   // Ganancias maestras
-  const master = next.masterGain ?? DEFAULT_MASTER;
+  const resolveMaster = (p: SongProject) => (masterGainOf ? masterGainOf(p) : (p.masterGain ?? DEFAULT_MASTER));
+  const master = resolveMaster(next);
   const cue = next.cueMasterGain ?? DEFAULT_CUE_MASTER;
   const masterArgs: Record<string, unknown> = {};
-  if (!prev || !sameGain(prev.masterGain ?? DEFAULT_MASTER, master)) masterArgs.masterGain = master;
+  if (!prev || !sameGain(resolveMaster(prev), master)) masterArgs.masterGain = master;
   if (!prev || !sameGain(prev.cueMasterGain ?? DEFAULT_CUE_MASTER, cue)) masterArgs.cueMasterGain = cue;
   const monitor = next.monitorGain ?? DEFAULT_MONITOR;
   if (!prev || !sameGain(prev.monitorGain ?? DEFAULT_MONITOR, monitor)) masterArgs.monitorGain = monitor;
@@ -301,6 +306,7 @@ export class ControlSync {
   readonly queue: ControlQueue;
   private readonly recorder: FlightRecorder;
   private readonly now: () => number;
+  private masterGainOf: (project: SongProject) => number = (p) => p.masterGain ?? DEFAULT_MASTER;
   private streaks = new Map<string, { signature: string; count: number }>();
   private attempts = new Map<string, number[]>();
 
@@ -318,16 +324,22 @@ export class ControlSync {
     );
   }
 
+  /** Define cómo se calcula la ganancia maestra final enviada al motor (p. ej. fader manual × ventana de salida). */
+  setMasterGainResolver(resolver: (project: SongProject) => number): void {
+    this.masterGainOf = resolver;
+    this.streaks.delete('master');
+  }
+
   /** Envía todo el estado de la canción (carga, importación, reapertura). */
   syncAll(project: SongProject): void {
     this.recorder.record('sync-total', `${project.id} (${project.tracks.length} pistas)`);
     this.streaks.clear();
-    for (const op of diffProjectControls(null, project)) this.queue.enqueue(op);
+    for (const op of diffProjectControls(null, project, this.masterGainOf)) this.queue.enqueue(op);
   }
 
   /** Envía solo lo que cambió entre dos versiones de la canción y devuelve las órdenes generadas. */
   applyChange(prev: SongProject, next: SongProject): ControlOp[] {
-    const ops = diffProjectControls(prev, next);
+    const ops = diffProjectControls(prev, next, this.masterGainOf);
     for (const op of ops) this.queue.enqueue(op);
     return ops;
   }
@@ -359,7 +371,7 @@ export class ControlSync {
         op: { key: `track:${m.trackId}`, cmd: 'audio_set_track_controls', args },
       });
     }
-    const wantMaster = project.masterGain ?? DEFAULT_MASTER;
+    const wantMaster = this.masterGainOf(project);
     const wantCue = project.cueMasterGain ?? DEFAULT_CUE_MASTER;
     const wantMonitor = project.monitorGain ?? DEFAULT_MONITOR;
     const masterArgs: Record<string, unknown> = {};

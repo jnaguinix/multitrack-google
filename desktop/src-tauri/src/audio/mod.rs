@@ -6,6 +6,7 @@ pub mod instrument_routing;
 pub mod loudness;
 pub mod metronome;
 pub mod output;
+pub mod output_ceiling;
 pub mod pad;
 pub mod pad_packs;
 pub mod pitch;
@@ -1476,4 +1477,31 @@ pub async fn audio_check_files_exist(paths: Vec<String>) -> Result<Vec<bool>, St
         })
         .collect();
     Ok(results)
+}
+
+#[tauri::command]
+pub async fn audio_get_output_level(
+    state: State<'_, AudioEngineState>,
+) -> Result<output_ceiling::OutputLevelSettings, String> {
+    let store = state
+        .output_level_store
+        .lock()
+        .map_err(|_| "No se pudo leer el estado del nivel de salida".to_string())?;
+    Ok(store.get())
+}
+
+#[tauri::command]
+pub async fn audio_set_output_level(
+    state: State<'_, AudioEngineState>,
+    settings: output_ceiling::OutputLevelSettings,
+) -> Result<output_ceiling::OutputLevelSettings, String> {
+    let saved = {
+        let mut store = state
+            .output_level_store
+            .lock()
+            .map_err(|_| "No se pudo actualizar el estado del nivel de salida".to_string())?;
+        store.set(settings)?
+    };
+    state.playback.music_ceiling.apply(&saved);
+    Ok(saved)
 }

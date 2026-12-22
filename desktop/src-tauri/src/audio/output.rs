@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use crate::audio::instrument_routing::InstrumentRoutingStore;
 use crate::audio::loudness::LoudnessQueue;
+use crate::audio::output_ceiling::OutputLevelStore;
 use crate::audio::playback::PlaybackEngine;
 
 /// Elige la configuración de salida del dispositivo.
@@ -231,6 +232,8 @@ pub struct AudioEngineState {
     pub loudness: Arc<LoudnessQueue>,
     /// Ruteo de salidas y perfiles por dispositivo (`audio_routing.json`, v2 con migración desde v1).
     pub routing_store: std::sync::Mutex<InstrumentRoutingStore>,
+    /// Ventana de salida (piso y techo para música, `output_level.json`).
+    pub output_level_store: std::sync::Mutex<OutputLevelStore>,
     /// Última lista conocida de dispositivos ASIO (para conservar metadatos mientras un stream ASIO está abierto).
     pub cached_asio_devices: std::sync::Mutex<Vec<AudioDeviceInfo>>,
 }
@@ -239,8 +242,10 @@ impl AudioEngineState {
     pub fn new(settings_path: PathBuf) -> Self {
         let initial_settings = load_settings_from_disk(&settings_path).unwrap_or_default();
         let routing_store = InstrumentRoutingStore::load(&settings_path.with_file_name("audio_routing.json"));
+        let output_level_store = OutputLevelStore::load(&settings_path.with_file_name("output_level.json"));
         let stats = Arc::new(AudioStreamStats::default());
         let playback = Arc::new(PlaybackEngine::new(Arc::clone(&stats)));
+        playback.music_ceiling.apply(&output_level_store.get());
         let loudness = Arc::new(LoudnessQueue::new(Arc::clone(&playback.is_playing)));
         Self {
             active_test_stream: Arc::new(Mutex::new(None)),
@@ -252,6 +257,7 @@ impl AudioEngineState {
             playback,
             loudness,
             routing_store: std::sync::Mutex::new(routing_store),
+            output_level_store: std::sync::Mutex::new(output_level_store),
             cached_asio_devices: std::sync::Mutex::new(Vec::new()),
         }
     }

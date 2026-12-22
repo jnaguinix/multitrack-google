@@ -17,6 +17,7 @@ import { useToast } from './hooks/useToast';
 import { useNativeCacheBanner } from './hooks/useNativeCacheBanner';
 import { useSetlistCaching } from './hooks/useSetlistCaching';
 import { useLoudnessAnalysis } from './hooks/useLoudnessAnalysis';
+import { useOutputLevel } from './hooks/useOutputLevel';
 import { useProjectActivation } from './hooks/useProjectActivation';
 import { useAlwaysMountedSong } from './hooks/useAlwaysMountedSong';
 import { useProjectPersistence } from './hooks/useProjectPersistence';
@@ -37,6 +38,7 @@ import { TimelineArranger } from './components/TimelineArranger';
 import { MultitrackMixer } from './components/MultitrackMixer';
 import { LibraryView } from './components/LibraryView';
 import { ConfirmSongActionModal } from './components/modals/ConfirmSongActionModal';
+import { OutputLevelDialog } from './components/modals/OutputLevelDialog';
 import { SectionEditorModal } from './components/modals/SectionEditorModal';
 import { SongFingerprintPromptModal } from './components/modals/SongFingerprintPromptModal';
 import { StemImporterModal } from './components/modals/StemImporterModal';
@@ -155,6 +157,8 @@ export default function App() {
   }, [projects]);
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean((window as any).__TAURI__);
+  const { outputLevelSettings, updateOutputLevel } = useOutputLevel(currentProject);
+  const [isOutputLevelOpen, setIsOutputLevelOpen] = useState(false);
   const {
     isDeviceDisconnected,
     missingNativeCache,
@@ -528,6 +532,8 @@ export default function App() {
               onUpdateSongNotes={handleUpdateSongNotes}
               onSetSongTransition={handleSetSongTransition}
               onAddSectionTemplate={handleAddSectionTemplate}
+              outputLevelSettings={outputLevelSettings}
+              onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
               onStartLive={handleStartLive}
               onPlayPause={handlePlayPause}
               onStop={handleStop}
@@ -598,6 +604,8 @@ export default function App() {
               onToggleJumps={setLiveJumpsEnabled}
               onChangeTransitionMode={setSetlistTransitionMode}
               onGoToSetlist={() => handleSelectView('setlist')}
+              outputLevelSettings={outputLevelSettings}
+              onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
             />
           )}
 
@@ -665,6 +673,7 @@ export default function App() {
             <OutputsMonitorView
               project={currentProject}
               transport={transport}
+              outputLevelSettings={outputLevelSettings}
               onOpenAudioSettings={() => {
                 const btn = audioTriggerHost?.querySelector('button');
                 btn?.click();
@@ -840,6 +849,16 @@ export default function App() {
         <React.Suspense fallback={null}>
           <DesktopAudioSettings triggerHost={audioTriggerHost} />
         </React.Suspense>
+      )}
+
+      {/* Output Level Window Dialog */}
+      {isOutputLevelOpen && (
+        <OutputLevelDialog
+          onClose={() => setIsOutputLevelOpen(false)}
+          settings={outputLevelSettings}
+          setlistQueue={setlistQueue}
+          onChange={updateOutputLevel}
+        />
       )}
 
       {/* Non-intrusive Action Feedback Toast */}

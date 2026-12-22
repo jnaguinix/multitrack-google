@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::audio::instrument_routing::{CategoryRouteTable, CategoryRoutingSlot, RouteCategory};
 use crate::audio::metronome::MetronomeEngine;
 use crate::audio::output::AudioStreamStats;
+use crate::audio::output_ceiling::{soft_limit_music, MusicCeilingSlot};
 use crate::audio::pad::{PadControl, PadSynth};
 use crate::audio::pad_packs::PadPackBridge;
 use crate::audio::routing::{music_mono, soft_limit, RoutingSlot, LIMITER_KNEE, MAX_OUTPUTS};
@@ -71,6 +72,7 @@ pub struct CallbackShared {
     pub master_gain: Arc<AtomicU32>,
     pub cue_master_gain: Arc<AtomicU32>,
     pub monitor_gain: Arc<AtomicU32>,
+    pub music_ceiling: Arc<MusicCeilingSlot>,
     pub pitch_semitones: Arc<AtomicI32>,
     pub pad: Arc<PadControl>,
     pub pad_pack: Arc<PadPackBridge>,
@@ -258,6 +260,7 @@ impl BlockMixer {
             } else {
                 CategoryRouteTable::silent(0)
             };
+            let music_ceiling = s.music_ceiling.load();
             let route = s.routing.load();
             let (mut mk_l, mut mk_r, mut ok_l, mut ok_r, mut mon_pk) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let mut out_pk = [0.0f32; MAX_OUTPUT_METERS];
@@ -273,9 +276,18 @@ impl BlockMixer {
                 if use_cat {
                     frame.fill(0.0);
                     cat_route.dest(RouteCategory::Pad).accumulate_stereo(m_l, m_r, frame);
+                    if let Some(ceiling) = music_ceiling {
+                        for v in frame.iter_mut() {
+                            *v = soft_limit_music(*v, ceiling);
+                        }
+                    }
                     cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
                 } else {
-                    let src = [m_l, m_r, music_mono(m_l, m_r), 0.0, 0.0, monitor_src];
+                    let (lm_l, lm_r) = match music_ceiling {
+                        Some(ceiling) => (soft_limit_music(m_l, ceiling), soft_limit_music(m_r, ceiling)),
+                        None => (m_l, m_r),
+                    };
+                    let src = [lm_l, lm_r, music_mono(lm_l, lm_r), 0.0, 0.0, monitor_src];
                     route.mix_frame(&src, frame);
                 }
                 mk_l = mk_l.max(m_l.abs());
@@ -643,6 +655,7 @@ impl BlockMixer {
 
         // Matriz de ruteo heredada (si no está activo el ruteo modular por categoría).
         let route = s.routing.load();
+        let music_ceiling = s.music_ceiling.load();
 
         // Medidores de bus: acumuladores locales en la pila; se publican una vez por bloque.
         let (mut mk_l, mut mk_r, mut ck, mut ok_l, mut ok_r) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -689,11 +702,21 @@ impl BlockMixer {
                         .dest(RouteCategory::Pad)
                         .accumulate_stereo(pad_l[f] * master_g, pad_r[f] * master_g, frame);
                 }
+                if let Some(ceiling) = music_ceiling {
+                    // Techo suave solo en las salidas de música, antes de sumar Click, Guía y Monitor.
+                    for v in frame.iter_mut() {
+                        *v = soft_limit_music(*v, ceiling);
+                    }
+                }
                 cat_route.dest(RouteCategory::Click).accumulate_mono(click_src, frame);
                 cat_route.dest(RouteCategory::Guia).accumulate_mono(guide_src, frame);
                 cat_route.dest(RouteCategory::Monitor).accumulate_mono(monitor_src, frame);
             } else {
-                let src = [m_l, m_r, music_mono(m_l, m_r), click_src, guide_src, monitor_src];
+                let (lm_l, lm_r) = match music_ceiling {
+                    Some(ceiling) => (soft_limit_music(m_l, ceiling), soft_limit_music(m_r, ceiling)),
+                    None => (m_l, m_r),
+                };
+                let src = [lm_l, lm_r, music_mono(lm_l, lm_r), click_src, guide_src, monitor_src];
                 route.mix_frame(&src, frame);
             }
 

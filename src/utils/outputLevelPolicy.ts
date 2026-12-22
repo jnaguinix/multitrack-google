@@ -1,0 +1,229 @@
+/**
+ * Ventana de salida (piso y techo) para el Setlist y En vivo.
+ *
+ * Calcula un único ajuste fijo de volumen por canción a partir de la medida en segundo plano que ya hace el motor:
+ * - Si una canción suena por debajo del **piso**, la sube (sin pasar la subida máxima ni el techo).
+ * - Si una canción supera el **techo**, la baja para que no golpee la consola.
+ * - Si ya está dentro del rango, no la toca (0,0 dB).
+ *
+ * Todo el texto visible usa lenguaje sencillo (solo «dB» y «volumen», sin siglas técnicas).
+ * El ajuste se suma aparte del fader manual Master de cada canción para que no peleen entre sí.
+ */
+import type { SongProject } from '../types/project';
+
+/** Límite máximo de ganancia lineal del motor nativo (`MAX_GAIN` en Rust, ≈ +12 dB). */
+export const ENGINE_MAX_GAIN = 4.0;
+
+export const FLOOR_DB_OPTIONS = [-24, -20, -18, -16, -14] as const;
+export const CEILING_DB_OPTIONS = [-12, -9, -6, -3, -1] as const;
+export const MAX_BOOST_DB_OPTIONS = [6, 9, 12] as const;
+
+export interface OutputLevelSettings {
+  /** Si está encendido, se aplica el ajuste por canción y el techo suave en las salidas de música. */
+  enabled: boolean;
+  /** Nivel medio mínimo deseado (en dB, p. ej. −18). */
+  floorDb: number;
+  /** Nivel máximo permitido en las salidas de música (en dB, p. ej. −3). */
+  ceilingDb: number;
+  /** Subida automática máxima permitida por canción (en dB, p. ej. +9). */
+  maxBoostDb: number;
+}
+
+export const DEFAULT_OUTPUT_LEVEL_SETTINGS: OutputLevelSettings = {
+  enabled: false,
+  floorDb: -18,
+  ceilingDb: -3,
+  maxBoostDb: 9,
+};
+
+export type OutputLevelStatus = 'off' | 'unmeasured' | 'ok' | 'boost' | 'cut' | 'limited';
+
+export interface SongLevelAdjustment {
+  status: OutputLevelStatus;
+  /** Ajuste fijo en dB que se aplica a la música de esta canción. */
+  autoGainDb: number;
+  /** Factor lineal correspondiente (`10^(autoGainDb/20)`). */
+  autoGainLinear: number;
+  /** Volumen medio medido de la canción antes del ajuste (en dB), o `null` si aún no se midió. */
+  measuredDb: number | null;
+  /** Pico medido de la canción antes del ajuste (en dB), o `null` si aún no se midió. */
+  measuredPeakDb: number | null;
+  /** Volumen medio resultante tras el ajuste (en dB), o `null` si aún no se midió. */
+  resultDb: number | null;
+  /** Pico resultante tras el ajuste (en dB), o `null` si aún no se midió. */
+  resultPeakDb: number | null;
+  /** `true` si no se pudo subir hasta el piso porque el pico tocaría el techo. */
+  limitedByCeiling: boolean;
+  /** `true` si no se pudo subir hasta el piso porque superaba la subida máxima permitida. */
+  limitedByMaxBoost: boolean;
+  /** Texto breve y claro para mostrar al usuario (sin siglas técnicas). */
+  label: string;
+  /** Explicación sencilla para tooltips o tabla de vista previa. */
+  summary: string;
+}
+
+const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
+
+export function dbToLinear(db: number): number {
+  if (!Number.isFinite(db)) return 1;
+  return Math.pow(10, db / 20);
+}
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+/** Normaliza los valores guardados o editados para que siempre estén en un rango seguro. */
+export function sanitizeOutputLevelSettings(raw?: Partial<OutputLevelSettings> | null): OutputLevelSettings {
+  const ceilingDb = finite(raw?.ceilingDb) ? clamp(raw!.ceilingDb, -24, -0.5) : DEFAULT_OUTPUT_LEVEL_SETTINGS.ceilingDb;
+  const rawFloor = finite(raw?.floorDb) ? clamp(raw!.floorDb, -36, -6) : DEFAULT_OUTPUT_LEVEL_SETTINGS.floorDb;
+  // Dejar al menos 3 dB de margen entre piso y techo.
+  const floorDb = Math.min(rawFloor, ceilingDb - 3);
+  const maxBoostDb = finite(raw?.maxBoostDb) ? clamp(raw!.maxBoostDb, 0, 12) : DEFAULT_OUTPUT_LEVEL_SETTINGS.maxBoostDb;
+  return {
+    enabled: Boolean(raw?.enabled),
+    floorDb,
+    ceilingDb,
+    maxBoostDb,
+  };
+}
+
+/** Formatea un número en dB con coma decimal y signo menos tipográfico («−18», «+2,4 dB»). */
+export function formatPlainDb(value: number, options?: { signed?: boolean; decimals?: number; unit?: boolean }): string {
+  const decimals = options?.decimals ?? 1;
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round(value * factor) / factor;
+  const absText = Math.abs(rounded).toFixed(decimals).replace('.', ',');
+  const sign = rounded < 0 ? '−' : rounded > 0 && options?.signed ? '+' : '';
+  const suffix = options?.unit === false ? '' : ' dB';
+  return `${sign}${absText}${suffix}`;
+}
+
+/** Texto compacto para el botón de la cabecera de Setlist y En vivo. */
+export function formatWindowBadge(settings: OutputLevelSettings): string {
+  if (!settings.enabled) return 'Salida fija: OFF';
+  const f = formatPlainDb(settings.floorDb, { decimals: 0, unit: false });
+  const c = formatPlainDb(settings.ceilingDb, { decimals: 0, unit: false });
+  return `Salida: ${f} / ${c} dB`;
+}
+
+/**
+ * Calcula el ajuste automático fijo (piso y techo) para una canción.
+ * Se basa en la medida de referencia (sin el fader Master manual) para no pelear con tus ajustes a mano.
+ */
+export function computeSongLevelAdjustment(
+  song: Pick<SongProject, 'loudness'> | null | undefined,
+  rawSettings: OutputLevelSettings
+): SongLevelAdjustment {
+  const settings = sanitizeOutputLevelSettings(rawSettings);
+  const measuredDb = finite(song?.loudness?.integratedLufs) ? song!.loudness!.integratedLufs! : null;
+  const measuredPeakDb = finite(song?.loudness?.truePeakDbtp)
+    ? song!.loudness!.truePeakDbtp!
+    : finite(song?.loudness?.samplePeakDbfs)
+      ? song!.loudness!.samplePeakDbfs!
+      : null;
+
+  if (!settings.enabled) {
+    return {
+      status: 'off',
+      autoGainDb: 0,
+      autoGainLinear: 1,
+      measuredDb,
+      measuredPeakDb,
+      resultDb: measuredDb,
+      resultPeakDb: measuredPeakDb,
+      limitedByCeiling: false,
+      limitedByMaxBoost: false,
+      label: 'Desactivado',
+      summary: 'Nivel automático apagado: suena como la mezcla original.',
+    };
+  }
+
+  if (measuredDb === null) {
+    return {
+      status: 'unmeasured',
+      autoGainDb: 0,
+      autoGainLinear: 1,
+      measuredDb: null,
+      measuredPeakDb,
+      resultDb: null,
+      resultPeakDb: measuredPeakDb,
+      limitedByCeiling: false,
+      limitedByMaxBoost: false,
+      label: 'Solo techo',
+      summary: 'Canción aún sin medir: se protege con el techo en tiempo real.',
+    };
+  }
+
+  let autoGainDb = 0;
+  let status: OutputLevelStatus = 'ok';
+  let limitedByCeiling = false;
+  let limitedByMaxBoost = false;
+  let label = 'En rango';
+  let summary = 'Ya está dentro del piso y el techo elegidos.';
+
+  if (measuredPeakDb !== null && measuredPeakDb > settings.ceilingDb + 0.05) {
+    autoGainDb = settings.ceilingDb - measuredPeakDb;
+    status = 'cut';
+    limitedByCeiling = true;
+    label = formatPlainDb(autoGainDb);
+    summary = `Se baja ${formatPlainDb(Math.abs(autoGainDb))} para no pasar del techo de ${formatPlainDb(settings.ceilingDb)}.`;
+  } else if (measuredDb < settings.floorDb - 0.05) {
+    const needed = settings.floorDb - measuredDb;
+    const headroom = measuredPeakDb !== null ? Math.max(0, settings.ceilingDb - measuredPeakDb) : Infinity;
+    const applied = Math.min(needed, settings.maxBoostDb, headroom);
+    limitedByMaxBoost = needed > settings.maxBoostDb + 0.05 && Math.abs(applied - settings.maxBoostDb) <= 0.05;
+    limitedByCeiling =
+      measuredPeakDb !== null && needed > headroom + 0.05 && Math.abs(applied - headroom) <= 0.05;
+    autoGainDb = applied;
+
+    if (applied >= 0.05) {
+      status = 'boost';
+      label = formatPlainDb(applied, { signed: true });
+      if (limitedByCeiling) {
+        summary = `Se sube ${label} (tope por techo de ${formatPlainDb(settings.ceilingDb)} para evitar distorsión).`;
+      } else if (limitedByMaxBoost) {
+        summary = `Se sube ${label} (límite máximo de subida automática).`;
+      } else {
+        summary = `Se sube ${label} para alcanzar el piso de ${formatPlainDb(settings.floorDb)}.`;
+      }
+    } else {
+      status = 'limited';
+      label = 'Tope techo';
+      summary = `No se sube más porque sus golpes fuertes ya están cerca del techo de ${formatPlainDb(settings.ceilingDb)}.`;
+    }
+  }
+
+  if (Math.abs(autoGainDb) < 0.05) autoGainDb = 0;
+  const autoGainLinear = clamp(dbToLinear(autoGainDb), 0.01, ENGINE_MAX_GAIN);
+  const resultDb = measuredDb + autoGainDb;
+  const resultPeakDb = measuredPeakDb !== null ? measuredPeakDb + autoGainDb : null;
+
+  return {
+    status,
+    autoGainDb,
+    autoGainLinear,
+    measuredDb,
+    measuredPeakDb,
+    resultDb,
+    resultPeakDb,
+    limitedByCeiling,
+    limitedByMaxBoost,
+    label,
+    summary,
+  };
+}
+
+/**
+ * Ganancia maestra final que recibe el motor: el fader manual Master de la canción × la corrección automática.
+ * Respeta el tope del motor (`ENGINE_MAX_GAIN`) para evitar desbordes.
+ */
+export function effectiveMasterGain(
+  song: Pick<SongProject, 'masterGain' | 'loudness'> | null | undefined,
+  settings: OutputLevelSettings
+): number {
+  const manual = finite(song?.masterGain) && song!.masterGain! >= 0 ? song!.masterGain! : 1.0;
+  if (!settings.enabled) return clamp(manual, 0, ENGINE_MAX_GAIN);
+  const { autoGainLinear } = computeSongLevelAdjustment(song, settings);
+  return clamp(manual * autoGainLinear, 0, ENGINE_MAX_GAIN);
+}

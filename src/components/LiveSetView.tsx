@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Pause, Play, Repeat, SkipBack, SkipForward, Square, X } from 'lucide-react';
+import { Gauge, Pause, Play, Repeat, SkipBack, SkipForward, Square, X } from 'lucide-react';
 import {
   QuantizeMode,
   SetlistTransitionMode,
@@ -19,6 +19,7 @@ import { drawSectionWaveBars, getSongWaveformPeaks } from '../utils/songWaveform
 import { isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex, subdivisionBadge } from '../utils/padSong';
 import type { PadPackInfo } from '../utils/padPacks';
 import { PadStagePanel } from './PadStagePanel';
+import { formatWindowBadge, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 
 /**
  * LIVE SET — the performance page.
@@ -47,6 +48,8 @@ interface LiveSetViewProps {
   onChangeTransitionMode: (mode: SetlistTransitionMode) => void;
   onGoToSetlist: () => void;
   padPacks?: PadPackInfo[];
+  outputLevelSettings?: OutputLevelSettings;
+  onOpenOutputLevel?: () => void;
 }
 
 const QUANTIZE_OPTIONS: { value: QuantizeMode; label: string; hint: string }[] = [
@@ -146,6 +149,8 @@ export const LiveSetView: React.FC<LiveSetViewProps> = ({
   onToggleJumps,
   onChangeTransitionMode,
   onGoToSetlist,
+  outputLevelSettings,
+  onOpenOutputLevel,
   padPacks,
 }) => {
   const currentIdx = project ? setlistQueue.findIndex((s) => s.id === project.id) : -1;
@@ -481,25 +486,42 @@ export const LiveSetView: React.FC<LiveSetViewProps> = ({
           })}
         </ol>
 
-        <div className="px-4 py-3 border-t border-[var(--lt-line)]">
-          <label htmlFor="live-transition" className="block text-xs text-[var(--lt-mut)] mb-1.5">
-            Cuando termine la canción
-          </label>
-          <select
-            id="live-transition"
-            value={setlistTransitionMode}
-            onChange={(e) => onChangeTransitionMode(e.target.value as SetlistTransitionMode)}
-            className="lt-live-select"
-          >
-            {TRANSITION_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-          <p className="text-xs text-[var(--lt-mut)] mt-2 leading-relaxed">
-            Mientras suena una canción, haz clic en otra para ponerla como siguiente.
-          </p>
+        <div className="px-4 py-3 border-t border-[var(--lt-line)] space-y-2.5">
+          {onOpenOutputLevel && outputLevelSettings && (
+            <button
+              type="button"
+              onClick={onOpenOutputLevel}
+              className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                outputLevelSettings.enabled
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15'
+                  : 'border-[var(--lt-line)] bg-transparent text-[var(--lt-mut)] hover:text-[var(--lt-fg)]'
+              }`}
+              title="Configurar piso y techo de volumen para las salidas de música"
+            >
+              <Gauge size={13} aria-hidden="true" />
+              <span>{formatWindowBadge(outputLevelSettings)}</span>
+            </button>
+          )}
+          <div>
+            <label htmlFor="live-transition" className="block text-xs text-[var(--lt-mut)] mb-1.5">
+              Cuando termine la canción
+            </label>
+            <select
+              id="live-transition"
+              value={setlistTransitionMode}
+              onChange={(e) => onChangeTransitionMode(e.target.value as SetlistTransitionMode)}
+              className="lt-live-select"
+            >
+              {TRANSITION_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-[var(--lt-mut)] mt-2 leading-relaxed">
+              Mientras suena una canción, haz clic en otra para ponerla como siguiente.
+            </p>
+          </div>
         </div>
       </aside>
     </div>

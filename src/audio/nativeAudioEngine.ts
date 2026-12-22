@@ -17,6 +17,12 @@ import { StatePoller } from './statePoller';
 import { sameTransport } from '../utils/transportEqual';
 import { NativeCacheManager, type CacheStatus, type NativeImportProgress } from './nativeCacheManager';
 import { INITIAL_NATIVE_TRANSPORT, snapshotToTransport } from './nativeTransport';
+import {
+  DEFAULT_OUTPUT_LEVEL_SETTINGS,
+  effectiveMasterGain,
+  sanitizeOutputLevelSettings,
+  type OutputLevelSettings,
+} from '../utils/outputLevelPolicy';
 
 export type { NativeImportProgress } from './nativeCacheManager';
 
@@ -82,6 +88,7 @@ const meterNow = (): number =>
 
 export class NativeAudioEngine {
   private currentProject: SongProject | null = null;
+  private outputLevelSettings: OutputLevelSettings = DEFAULT_OUTPUT_LEVEL_SETTINGS;
   /** Envío ordenado, por diferencias y autocorregido de los controles de la mezcla (ver `controlSync.ts`). */
   private readonly controlSync = new ControlSync({
     getInvoke: () => getInvoke() ?? undefined,
@@ -116,6 +123,7 @@ export class NativeAudioEngine {
   private playPendingProjectId: string | null = null;
 
   constructor() {
+    this.controlSync.setMasterGainResolver((project) => effectiveMasterGain(project, this.outputLevelSettings));
     if (typeof window !== 'undefined' && (window as any).__TAURI__) {
       this.startPolling();
       this.setupEventListeners();
@@ -526,6 +534,27 @@ export class NativeAudioEngine {
   /** Espera el `audio_stop` pendiente de un cambio de canción (si lo hay). */
   private async settlePendingStop(): Promise<void> {
     while (this.pendingStop) await this.pendingStop;
+  }
+
+  /**
+   * Aplica la configuración de la «Ventana de salida» (piso y techo) al envío de `masterGain`.
+   * Si hay una canción montada, actualiza su ganancia maestra al momento por la cola ordenada.
+   */
+  public setOutputLevelSettings(settings: OutputLevelSettings, activeProject?: SongProject | null): void {
+    this.outputLevelSettings = sanitizeOutputLevelSettings(settings);
+    this.controlSync.setMasterGainResolver((project) => effectiveMasterGain(project, this.outputLevelSettings));
+    const target = activeProject ?? this.currentProject;
+    if (!target) return;
+    if (this.currentProject && this.currentProject.id === target.id) {
+      this.currentProject = target;
+    }
+    if (this.loadedProjectId === target.id) {
+      this.controlSync.enqueue({
+        key: 'master',
+        cmd: 'audio_set_master_gains',
+        args: { masterGain: effectiveMasterGain(target, this.outputLevelSettings) },
+      });
+    }
   }
 
   /** Envía TODO el estado de la canción al motor (carga, importación, reapertura). */
