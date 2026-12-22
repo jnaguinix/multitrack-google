@@ -21,6 +21,7 @@ import {
   DEFAULT_OUTPUT_LEVEL_SETTINGS,
   computeLiveAdjustedLevel,
   computeSongLevelAdjustment,
+  linearToDb,
   sanitizeOutputLevelSettings,
   type OutputLevelSettings,
 } from '../utils/outputLevelPolicy';
@@ -598,6 +599,22 @@ export class NativeAudioEngine {
       return computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, this.outputLevelSettings).autoGainLinear;
     }
     return computeSongLevelAdjustment(project, this.outputLevelSettings).autoGainLinear;
+  }
+
+  /** Ajuste automático vigente en dB (incluye la compensación instantánea al mover faders, también al pulsar Stop). */
+  public getEffectiveAutoLevelDb(project: SongProject, settingsOverride?: OutputLevelSettings): number {
+    const activeSettings = settingsOverride ? sanitizeOutputLevelSettings(settingsOverride) : this.outputLevelSettings;
+    if (!activeSettings.enabled || isPadOnlySong(project)) return 0;
+    const linear =
+      this.frozenAutoGain && this.frozenAutoGain.projectId === project.id
+        ? this.frozenAutoGain.linear
+        : this.liveMixBaseline &&
+            this.liveMixBaseline.projectId === project.id &&
+            this.liveMixBaseline.loudnessKey === this.loudnessKeyOf(project)
+          ? computeLiveAdjustedLevel(project, this.liveMixBaseline.baseTracks, activeSettings).autoGainLinear
+          : computeSongLevelAdjustment(project, activeSettings).autoGainLinear;
+    const db = linearToDb(linear);
+    return Number.isFinite(db) && Math.abs(db) >= 0.05 ? db : 0;
   }
 
   private flushDeferredLoudness(): void {
