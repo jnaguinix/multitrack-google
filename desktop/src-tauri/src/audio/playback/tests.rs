@@ -3883,26 +3883,3 @@
         let peak_hot = buf.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
         assert!(peak_hot <= ceiling_lin + 1e-3, "el techo suave contuvo el pico fuerte ({peak_hot} <= {ceiling_lin})");
     }
-
-    #[test]
-    fn test_live_leveler_compensa_cambios_de_fader_en_vivo_sin_tocar_click() {
-        // Dos pistas: música a 0.04 (−28 dB) y un click fijo. Al activar la nivelación (−16 dB objetivo),
-        // el nivelador en tiempo real levanta la salida de música en vivo aunque auto_level_gain sea 1.0.
-        let engine = engine_con_pistas(&[("stem-01", 0.04)], 96_000);
-        engine.set_master_gains(Some(1.0), Some(1.0));
-        engine.set_auto_level_gain(1.0);
-        engine.music_ceiling.apply(&crate::audio::output_ceiling::OutputLevelSettings {
-            enabled: true,
-            floor_db: -16.0,
-            ceiling_db: -3.0,
-            max_boost_db: 36.0,
-        });
-        let mut buf = vec![0.0f32; 480 * 2];
-        // ~1.8 s de audio en vivo (180 bloques de 10 ms)
-        for _ in 0..180 {
-            engine.simulate_callback_block(&mut buf, 2);
-        }
-        let peak_boosted = buf.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
-        // Sin nivelador en vivo, 0.04 * 0.707 = 0.028. Con nivelador en vivo debe subir claramente por encima de 0.08.
-        assert!(peak_boosted > 0.08, "el nivelador en vivo debe levantar la música bajita (pico {peak_boosted})");
-    }

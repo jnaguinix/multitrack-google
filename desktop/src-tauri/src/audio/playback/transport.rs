@@ -356,7 +356,6 @@ impl PlaybackEngine {
             quantize_mode: self.quantize_mode.lock().unwrap().clone(),
             master_gain: f32::from_bits(self.master_gain.load(Ordering::Relaxed)),
             auto_level_gain: f32::from_bits(self.auto_level_gain.load(Ordering::Relaxed)),
-            live_level_gain: f32::from_bits(self.live_level_gain.load(Ordering::Relaxed)),
             cue_master_gain: f32::from_bits(self.cue_master_gain.load(Ordering::Relaxed)),
             monitor_gain: f32::from_bits(self.monitor_gain.load(Ordering::Relaxed)),
             meters,
