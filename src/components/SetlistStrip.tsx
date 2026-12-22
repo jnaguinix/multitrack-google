@@ -194,7 +194,13 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
               {outputLevelSettings?.enabled ? (
                 levelAdj && levelAdj.status !== 'off' && levelAdj.status !== 'ok' && (
                   <div
-                    className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
+                    className={`mt-0.5 text-xs font-mono tabular-nums ${
+                      levelAdj.status === 'cut' || levelAdj.status === 'limited'
+                        ? 'text-[var(--lt-solo)]'
+                        : levelAdj.status === 'boost'
+                          ? 'text-[var(--lt-accent)]'
+                          : 'text-[var(--lt-mut)]'
+                    }`}
                     title={levelAdj.summary}
                   >
                     {levelAdj.label}

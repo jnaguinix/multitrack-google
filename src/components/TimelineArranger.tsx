@@ -52,11 +52,15 @@ const ZERO_METER = { rms: 0, peak: 0, clipping: false };
 const TrackMiniMeter: React.FC<{ live: boolean; trackId: string }> = ({ live, trackId }) => {
   const meter = useLiveMeters(live).tracks[trackId] || ZERO_METER;
   return (
-    <div className="w-full h-1 bg-neutral-900 rounded-full overflow-hidden">
+    <div className="w-full h-1 bg-[var(--lt-meter-bg)] rounded-full overflow-hidden">
       <div
         style={{ width: `${Math.min(100, meter.rms * 100)}%` }}
         className={`h-full transition-[width] duration-75 ${
-          meter.clipping ? 'bg-red-500' : meter.rms > 0.75 ? 'bg-amber-500' : 'bg-studio-accent'
+          meter.clipping
+            ? 'bg-[var(--lt-meter-clip)]'
+            : meter.rms > 0.75
+              ? 'bg-[var(--lt-meter-hot)]'
+              : 'bg-[var(--lt-meter-mid)]'
         }`}
       />
     </div>
@@ -300,10 +304,10 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
       {/* Main Multitrack Timeline Viewport */}
       <div className="lt-arranger-scroll flex-1 min-h-0">
         {/* Sticky Timeline Header Row (Track Column Header + Section Time Blocks + MM:SS Time Ruler) */}
-        <div className="lt-arranger-lane sticky top-0 z-20 flex bg-studio-panel border-b border-neutral-800 shrink-0">
+        <div className="lt-arranger-lane sticky top-0 z-20 flex bg-studio-panel border-b border-studio-line shrink-0">
           {/* Left Header matching Track Controls width (264px / w-66) */}
-          <div className="lt-arranger-channel bg-studio-panel shrink-0 px-3.5 py-2 border-r border-neutral-800 flex items-center justify-between">
-            <span className="text-xs font-bold text-neutral-200">
+          <div className="lt-arranger-channel bg-studio-panel shrink-0 px-3.5 py-2 border-r border-studio-line flex items-center justify-between">
+            <span className="text-xs font-bold text-studio-ink">
               {isPadSong ? 'Sin secuencia' : `Pistas (${project.tracks.length})`}
             </span>
             <div className="flex items-center gap-2">
@@ -346,9 +350,9 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
           {/* Right Timeline Time Ruler & Section Markers Lane */}
           <div className="flex-1 flex flex-col min-w-[550px]">
             {/* Section Regions Lane (Positioned by startTimeSec and endTimeSec) */}
-            <div className="relative h-7 border-b border-neutral-800/80 bg-studio-ground">
+            <div className="relative h-7 border-b border-studio-line bg-studio-ground">
               {project.sections.length === 0 ? (
-                <div className="h-full px-3 flex items-center justify-between text-xs text-neutral-400">
+                <div className="h-full px-3 flex items-center justify-between text-xs text-studio-muted">
                   <span className="truncate">
                     Haz clic en la regla de tiempo para mover el cabezal y pulsa «+Marca» para dividir por secciones.
                   </span>
@@ -380,12 +384,12 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                         left: `${leftPct}%`,
                         width: `${widthPct}%`,
                       }}
-                      className={`absolute top-0 bottom-0 px-2 border-r border-neutral-800 flex items-center justify-between text-xs font-semibold transition-colors overflow-hidden cursor-pointer ${
+                      className={`absolute top-0 bottom-0 px-2 border-r border-studio-line flex items-center justify-between text-xs font-semibold transition-colors overflow-hidden cursor-pointer ${
                         isQueued
-                          ? 'bg-amber-500/25 text-amber-200 font-bold'
+                          ? 'bg-[var(--lt-solo)]/25 text-[var(--lt-solo)] font-bold'
                           : isActive
                           ? 'bg-studio-strip text-studio-ink font-bold'
-                          : 'bg-neutral-900/80 text-neutral-200 hover:bg-neutral-800/90'
+                          : 'bg-studio-panel/90 text-studio-ink/90 hover:bg-studio-strip'
                       }`}
                     >
                       <span className="flex items-center gap-1.5 truncate">
@@ -394,7 +398,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                           className="w-2 h-2 rounded-xs shrink-0"
                         />
                         <span className="truncate font-bold">{sec.name}</span>
-                        {isVampHere && <Repeat className="w-3 h-3 text-amber-400 shrink-0" />}
+                        {isVampHere && <Repeat className="w-3 h-3 text-[var(--lt-solo)] shrink-0" />}
                       </span>
                       <span className="tabular-nums text-xs opacity-80 shrink-0 ml-1">
                         {formatMmSs(sec.startTimeSec)}
@@ -424,7 +428,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                   <div
                     key={secMark}
                     style={{ left: `${leftPct}%` }}
-                    className="absolute top-0 bottom-0 border-l border-neutral-700/80 pl-1.5 flex items-center text-xs tabular-nums text-neutral-300"
+                    className="absolute top-0 bottom-0 border-l border-studio-line pl-1.5 flex items-center text-xs tabular-nums text-studio-muted"
                   >
                     {formatMmSs(secMark)}
                   </div>
@@ -445,17 +449,17 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
           isPadSong ? (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
               <Volume2 className="w-10 h-10 text-studio-accent mb-2.5" />
-              <h3 className="text-base font-bold text-neutral-100 mb-1">
+              <h3 className="text-base font-bold text-studio-ink mb-1">
                 Canción sin secuencia (Pad + Click)
               </h3>
-              <p className="text-xs text-neutral-300 max-w-md mb-4">
+              <p className="text-xs text-studio-muted max-w-md mb-4">
                 Esta canción suena con pad continuo y metrónomo. Prepara el tono y el tiempo en Setlist o ajusta los niveles en Mezcla.
               </p>
               {onToggleDockedMixer && (
                 <button
                   type="button"
                   onClick={onToggleDockedMixer}
-                  className="px-4 py-2 bg-studio-ink hover:bg-neutral-200 text-studio-ground font-bold text-xs rounded-lg cursor-pointer"
+                  className="lt-control lt-btn-primary text-xs"
                 >
                   {isDockedMixerOpen ? 'Cerrar Consola Mixer' : 'Abrir Consola Mixer'}
                 </button>
@@ -463,24 +467,24 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
-              <Volume2 className="w-10 h-10 text-neutral-400 mb-2.5" />
-              <h3 className="text-base font-bold text-neutral-100 mb-1">
+              <Volume2 className="w-10 h-10 text-studio-muted mb-2.5" />
+              <h3 className="text-base font-bold text-studio-ink mb-1">
                 No hay pistas en este proyecto
               </h3>
-              <p className="text-xs text-neutral-300 max-w-md mb-4">
+              <p className="text-xs text-studio-muted max-w-md mb-4">
                 Arrastra una canción desde el Repertorio izquierdo o suelta tus archivos de audio (.wav, .mp3, .m4a).
               </p>
               <button
                 type="button"
                 onClick={onOpenImportModal}
-                className="px-4 py-2 bg-studio-ink hover:bg-neutral-200 text-studio-ground font-bold text-xs rounded-lg cursor-pointer"
+                className="lt-control lt-btn-primary text-xs"
               >
                 Importar Archivos de Audio
               </button>
             </div>
           )
         ) : (
-          <div className="divide-y divide-neutral-800/90">
+          <div className="divide-y divide-[var(--lt-line)]">
             {orderTracksForDisplay(project.tracks).map((track: TrackChannel) => {
               const isAudible = anySolo ? track.soloed && !track.muted : !track.muted;
 
@@ -490,7 +494,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                   className="lt-arranger-lane flex h-16 bg-studio-ground hover:bg-studio-panel transition-colors"
                 >
                   {/* Left 2-Line Track Control Strip (264px / w-66) */}
-                  <div className="lt-arranger-channel shrink-0 px-3 py-1.5 border-r border-neutral-800 bg-studio-panel flex flex-col justify-between">
+                  <div className="lt-arranger-channel shrink-0 px-3 py-1.5 border-r border-studio-line bg-studio-panel flex flex-col justify-between">
                     {/* Line 1: Color Dot + Full Instrument Name (13px bold) + M + S + Delete */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -504,8 +508,8 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                           disabled={!onPickInstrument}
                           className={`lt-name-btn text-left text-[13px] font-bold truncate ${
                             isAudible
-                              ? 'text-neutral-100'
-                              : 'text-neutral-400 line-through'
+                              ? 'text-studio-ink'
+                              : 'text-studio-muted line-through'
                           }`}
                           title={onPickInstrument ? `${track.name}: cambiar instrumento` : track.name}
                         >
@@ -520,8 +524,8 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                           title="Silenciar Pista (Mute)"
                           className={`w-6 h-5.5 rounded text-xs font-bold transition-colors cursor-pointer ${
                             track.muted
-                              ? 'bg-red-600 text-white'
-                              : 'bg-neutral-800 text-neutral-300 hover:text-white'
+                              ? 'bg-[var(--lt-mute)] text-[#1c0d0d]'
+                              : 'bg-studio-strip text-studio-muted hover:text-studio-ink'
                           }`}
                         >
                           M
@@ -532,8 +536,8 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                           title="Aislar Pista (Solo)"
                           className={`w-6 h-5.5 rounded text-xs font-bold transition-colors cursor-pointer ${
                             track.soloed
-                              ? 'bg-amber-400 text-neutral-950'
-                              : 'bg-neutral-800 text-neutral-300 hover:text-white'
+                              ? 'bg-[var(--lt-solo)] text-[#1a1409]'
+                              : 'bg-studio-strip text-studio-muted hover:text-studio-ink'
                           }`}
                         >
                           S
@@ -550,7 +554,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                           }}
                           title={pendingDeleteId === track.id ? 'Pulsa otra vez para quitar la pista' : 'Quitar pista de esta canción'}
                           aria-label={pendingDeleteId === track.id ? 'Confirmar: quitar pista' : 'Quitar pista de esta canción'}
-                          className={`${pendingDeleteId === track.id ? 'w-auto px-1.5 bg-red-600 text-white' : 'w-6 bg-neutral-900 hover:bg-red-500/20 text-neutral-400 hover:text-red-400'} h-5.5 rounded flex items-center justify-center gap-1 text-xs font-bold transition-colors cursor-pointer`}
+                          className={`${pendingDeleteId === track.id ? 'w-auto px-1.5 bg-[var(--lt-mute)] text-[#1c0d0d]' : 'w-6 bg-studio-ground hover:bg-[var(--lt-mute)]/20 text-studio-muted hover:text-[var(--lt-mute)]'} h-5.5 rounded flex items-center justify-center gap-1 text-xs font-bold transition-colors cursor-pointer`}
                         >
                           {pendingDeleteId === track.id ? <span>¿Quitar?</span> : <Trash2 className="w-3.5 h-3.5" />}
                         </button>
@@ -571,9 +575,9 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                         }
                         onDoubleClick={() => onChangeTrackGain(track.id, 1.0)}
                         title="Arrastra para ajustar volumen · Doble clic = 0.0 dB"
-                        className="w-20 min-w-0 flex-1 accent-studio-accent h-1.5 bg-neutral-800 rounded-lg cursor-pointer"
+                        className="w-20 min-w-0 flex-1 accent-studio-accent h-1.5 bg-studio-strip rounded-lg cursor-pointer"
                       />
-                      <span className="tabular-nums text-xs font-semibold text-neutral-300 w-14 text-right shrink-0">
+                      <span className="tabular-nums text-xs font-semibold text-studio-muted w-14 text-right shrink-0">
                         {gainToDbText(track.gain)}
                       </span>
 
@@ -606,17 +610,14 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
       </div>
 
       {/* Bottom Arranger Bar */}
-      <div className="min-h-9 bg-studio-panel border-t border-neutral-800 px-2 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-300 shrink-0">
+      <div className="min-h-9 bg-studio-panel border-t border-studio-line px-2 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-xs text-studio-muted shrink-0">
         <div className="flex items-center gap-2.5">
           {onToggleDockedMixer && (
             <button
               type="button"
               onClick={onToggleDockedMixer}
-              className={`h-7 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors cursor-pointer ${
-                isDockedMixerOpen
-                  ? 'bg-studio-ink text-studio-ground hover:bg-neutral-200 border-studio-line'
-                  : 'bg-neutral-900 border-neutral-700 text-neutral-200 hover:bg-neutral-800'
-              }`}
+              aria-pressed={isDockedMixerOpen}
+              className="lt-control inline-flex items-center gap-1.5 text-xs"
             >
               <Sliders className="w-3.5 h-3.5" />
               <span>
@@ -625,7 +626,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
             </button>
           )}
           {transport.lastCueMessage && (
-            <span className="text-xs tabular-nums text-studio-ink bg-neutral-900 border border-neutral-800 px-2.5 py-0.5 rounded font-semibold">
+            <span className="text-xs tabular-nums text-studio-ink bg-studio-ground border border-studio-line px-2.5 py-0.5 rounded font-semibold">
               {transport.lastCueMessage}
             </span>
           )}
@@ -645,7 +646,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
             <button
               type="button"
               onClick={onOpenSectionEditor}
-              className="text-neutral-200 hover:underline font-semibold cursor-pointer"
+              className="text-studio-ink hover:underline font-semibold cursor-pointer"
             >
               Editar Secciones ({project.sections.length})
             </button>
@@ -655,7 +656,7 @@ export const TimelineArranger: React.FC<TimelineArrangerProps> = ({
                 <button
                   type="button"
                   onClick={onEditTracks}
-                  className="text-neutral-200 hover:underline font-semibold cursor-pointer"
+                  className="text-studio-ink hover:underline font-semibold cursor-pointer"
                 >
                   Editar Pistas ({project.tracks.length})
                 </button>
