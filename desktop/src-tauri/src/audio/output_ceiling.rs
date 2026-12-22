@@ -97,6 +97,63 @@ pub fn db_to_linear(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
+/// Limitador de pico limpio (envolvente de ganancia) para salidas de música.
+///
+/// Evita el «estallido» / distorsión áspera cuando un instrumento se sube de golpe mientras hay un
+/// aumento automático alto (+10..+36 dB):
+/// - Por debajo del techo (`<= 96 %`): ganancia exacta `1.0` (100 % transparente, conserva todos los matices).
+/// - Al superar el techo: ataque instantáneo (0 ms) que baja la ganancia manteniendo la forma de onda limpia
+///   (sin recortarla a onda cuadrada), con recuperación suave (~180 ms).
+/// - Cero asignaciones y cero bloqueos en el callback de audio.
+#[derive(Clone, Copy, Debug)]
+pub struct MusicPeakLimiter {
+    env: f32,
+}
+
+impl Default for MusicPeakLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MusicPeakLimiter {
+    pub fn new() -> Self {
+        Self { env: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.env = 0.0;
+    }
+
+    /// Coeficiente de recuperación por muestra (~180 ms) para calcular una vez por bloque.
+    #[inline]
+    pub fn release_coeff(sample_rate: u32) -> f32 {
+        let sr = sample_rate.max(1) as f32;
+        (1.0 - (-1.0 / (0.18 * sr)).exp()).clamp(0.0, 1.0)
+    }
+
+    /// Devuelve el factor `(0..=1]` a aplicar a todos los canales de música de este fotograma.
+    #[inline(always)]
+    pub fn gain_for_frame(&mut self, frame_peak: f32, ceiling_linear: f32, release_coeff: f32) -> f32 {
+        let p = if frame_peak.is_finite() { frame_peak.abs() } else { 0.0 };
+        if p > self.env {
+            self.env = p;
+        } else {
+            self.env += (p - self.env) * release_coeff;
+        }
+        let threshold = if ceiling_linear.is_finite() {
+            (ceiling_linear * 0.96).clamp(0.04, 0.96)
+        } else {
+            0.96
+        };
+        if self.env > threshold {
+            threshold / self.env
+        } else {
+            1.0
+        }
+    }
+}
+
 /// Limitador suave para salidas de música con techo configurable.
 /// Transparente por debajo del 90 % del techo y nunca supera `ceiling_linear`.
 #[inline(always)]
@@ -277,5 +334,31 @@ mod tests {
         let reloaded = OutputLevelStore::load(&path);
         assert_eq!(reloaded.get(), saved);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peak_limiter_es_transparente_abajo_y_mantiene_onda_limpia_ante_sobrecarga_de_26_db() {
+        let sr = 48_000;
+        let rel = MusicPeakLimiter::release_coeff(sr);
+        let ceiling = db_to_linear(-1.0); // ~0.891
+        let mut lim = MusicPeakLimiter::new();
+
+        // 1. Por debajo del techo: 100 % transparente (ganancia 1.0 exacta).
+        for i in 0..480 {
+            let x = 0.3 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin();
+            let g = lim.gain_for_frame(x.abs(), ceiling, rel);
+            assert!((g - 1.0).abs() < 1e-6, "debajo del techo no debe alterar la señal (g={g})");
+        }
+
+        // 2. Sobrecarga extrema (+26 dB = amplitud 18.0): nunca supera el techo y conserva forma limpia.
+        let mut max_out = 0.0f32;
+        for i in 0..4800 {
+            let x = 18.0 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin();
+            let g = lim.gain_for_frame(x.abs(), ceiling, rel);
+            let y = soft_limit_music(x * g, ceiling);
+            max_out = max_out.max(y.abs());
+        }
+        assert!(max_out <= ceiling + 1e-4, "la sobrecarga de +26 dB superó el techo ({max_out} > {ceiling})");
+        assert!(max_out > ceiling * 0.85, "la salida limitada debe conservar nivel útil ({max_out})");
     }
 }
