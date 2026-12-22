@@ -9,7 +9,7 @@
 //! suma, así que desplaza la sonoridad exactamente en 20·log10(master) dB: la interfaz lo aplica al mostrarla y no
 //! hace falta volver a analizar cuando se mueve.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -25,13 +25,25 @@ use crate::audio::cache::{get_track_pcm_path, read_track_metadata};
 use crate::audio::playback::{apply_pan, pan_law, TrackBus};
 use crate::library::{self, LibrarySong};
 
-/// Versión del método de medida. v2 incluye el volumen, paneo, mute e Int. reales de cada pista.
-pub const LOUDNESS_REFERENCE_VERSION: u32 = 2;
+/// Versión del método de medida. v3 añade energía y pico normalizados por pista (`track_stats`)
+/// para que la compensación inmediata al mover faders en vivo coincida con el recálculo exacto al parar.
+pub const LOUDNESS_REFERENCE_VERSION: u32 = 3;
 
 /// Fotogramas que se leen y miden por vuelta (2 s a 48 kHz): reduce llamadas a disco manteniendo respuesta rápida al dar Play.
 const CHUNK_FRAMES: usize = 96_000;
 
-/// Resultado del análisis de una canción (referencia: pistas de Main a ganancia 1, sin volumen master).
+/// Energía y pico normalizados (a ganancia 1,0) de una pista de música, calculados en el mismo recorrido
+/// que mide la mezcla. Permiten estimar al instante el volumen y pico nuevos al mover faders en vivo.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLoudnessStat {
+    /// Potencia estéreo media filtrada (pasa-altos ~100 Hz, similar a K-weighting) a ganancia 1,0.
+    pub rms_power: f64,
+    /// Pico lineal máximo de la pista a ganancia 1,0.
+    pub peak: f64,
+}
+
+/// Resultado del análisis de una canción (mezcla real con faders, paneo, mutes e Int., sin volumen master).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SongLoudness {
@@ -54,6 +66,9 @@ pub struct SongLoudness {
     pub signature: String,
     pub reference_version: u32,
     pub analyzed_at: u64,
+    /// Energía y pico unitarios por pista (`trackId`), usados para afinar la compensación en vivo al mover faders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_stats: BTreeMap<String, TrackLoudnessStat>,
 }
 
 /// Una pista que entra en la medida de la mezcla real.
@@ -173,12 +188,19 @@ fn finite(value: f64) -> Option<f64> {
 }
 
 struct OpenTrack {
+    track_id: String,
     file: File,
     frames: u64,
     mono: bool,
     split: bool,
     gain: f32,
     pan: f32,
+    hp_l: f32,
+    hp_r: f32,
+    prev_l: f32,
+    prev_r: f32,
+    hp_power_sum: f64,
+    unit_peak: f32,
 }
 
 /// Mide la mezcla real de la canción (con faders, paneo, mutes e Int.) a partir de su caché PCM.
@@ -203,12 +225,19 @@ pub fn analyze_reference_mix(
         let path = get_track_pcm_path(base_dir, project_id, sample_rate, &spec.track_id);
         let file = File::open(&path).map_err(|e| format!("no se pudo abrir {}: {e}", path.display()))?;
         tracks.push(OpenTrack {
+            track_id: spec.track_id.clone(),
             file,
             frames: meta.frame_count,
             mono: meta.channels == 1,
             split: spec.split,
             gain: spec.gain,
             pan: spec.pan,
+            hp_l: 0.0,
+            hp_r: 0.0,
+            prev_l: 0.0,
+            prev_r: 0.0,
+            hp_power_sum: 0.0,
+            unit_peak: 0.0,
         });
     }
     if tracks.is_empty() {
@@ -222,6 +251,7 @@ pub fn analyze_reference_mix(
             signature,
             reference_version: LOUDNESS_REFERENCE_VERSION,
             analyzed_at: library::current_timestamp_ms(),
+            track_stats: BTreeMap::new(),
         });
     }
     let total_frames = tracks.iter().map(|t| t.frames).max().unwrap_or(0);
@@ -242,12 +272,15 @@ pub fn analyze_reference_mix(
         mix_l[..n].fill(0.0);
         mix_r[..n].fill(0.0);
 
+        // Filtro pasa-altos de 1 polo (~100 Hz) para estimar energía ponderada por pista sin añadir costo de CPU.
+        let hp_a = (-2.0 * std::f32::consts::PI * 100.0 / sample_rate.max(1) as f32).exp();
         for track in &mut tracks {
             if position >= track.frames {
                 continue;
             }
             // Mismo reparto y ley de paneo que el callback del motor, usando la ganancia y paneo reales.
             let law = pan_law(track.pan, track.gain);
+            let inv_g = 1.0 / track.gain.max(1e-6);
             let take = ((track.frames - position) as usize).min(n);
             let bytes_per_frame = if track.mono { 2 } else { 4 };
             let wanted = take * bytes_per_frame;
@@ -266,6 +299,14 @@ pub fn analyze_reference_mix(
                 let (ml, mr) = if track.split { apply_pan(r, r, law) } else { apply_pan(l, r, law) };
                 mix_l[f] += ml;
                 mix_r[f] += mr;
+                let ul = ml * inv_g;
+                let ur = mr * inv_g;
+                track.unit_peak = track.unit_peak.max(ul.abs().max(ur.abs()));
+                track.hp_l = hp_a * (track.hp_l + ul - track.prev_l);
+                track.hp_r = hp_a * (track.hp_r + ur - track.prev_r);
+                track.prev_l = ul;
+                track.prev_r = ur;
+                track.hp_power_sum += f64::from(track.hp_l * track.hp_l + track.hp_r * track.hp_r);
             }
         }
 
@@ -279,6 +320,17 @@ pub fn analyze_reference_mix(
 
     let sample_peak = (0..2).filter_map(|ch| meter.sample_peak(ch).ok()).fold(0.0f64, f64::max);
     let peak_db = to_db(sample_peak);
+    let denom = total_frames.max(1) as f64;
+    let mut track_stats = BTreeMap::new();
+    for track in &tracks {
+        track_stats.insert(
+            track.track_id.clone(),
+            TrackLoudnessStat {
+                rms_power: track.hp_power_sum / denom,
+                peak: f64::from(track.unit_peak),
+            },
+        );
+    }
 
     Ok(SongLoudness {
         integrated_lufs: meter.loudness_global().ok().and_then(finite),
@@ -290,6 +342,7 @@ pub fn analyze_reference_mix(
         signature,
         reference_version: LOUDNESS_REFERENCE_VERSION,
         analyzed_at: library::current_timestamp_ms(),
+        track_stats,
     })
 }
 

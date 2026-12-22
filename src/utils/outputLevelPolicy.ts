@@ -9,7 +9,7 @@
  * Todo el texto visible usa lenguaje sencillo (solo «dB» y «volumen», sin siglas técnicas).
  * El ajuste se suma aparte del fader manual Master de cada canción para que no peleen entre sí.
  */
-import type { SongProject } from '../types/project';
+import type { SongProject, TrackLoudnessStat } from '../types/project';
 import { isClickTrack, isGuideTrack } from './instrumentCatalog';
 
 /** Límite máximo de ganancia lineal del motor nativo para faders manuales (`MAX_GAIN` en Rust, ≈ +12 dB). */
@@ -487,36 +487,64 @@ function trackPeakWeight(t: SongProject['tracks'][number]): number {
 }
 
 /**
- * Estima en dB cuánto subió o bajó la suma de música al mover faders, mutes o `Int.` respecto a la mezcla
- * con la que se midió `song.loudness` (sin analizar el audio en vivo, así que conserva 100 % los matices).
+ * Estima por separado cuánto cambió el volumen promedio (`avgDeltaDb`) y cuánto cambió el pico máximo
+ * (`peakDeltaDb`) al mover faders, mutes o `Int.` respecto a la mezcla con la que se midió `song.loudness`.
  *
- * - Si todas las pistas suben o bajan exactamente `X dB`, devuelve exactamente `X dB` (0,00 dB de error).
- * - Pondera cada pista por su energía en caché (`peaks`) para no sobre-compensar pistas suaves.
- * - Devuelve `null` si no queda ninguna pista activa (silencio total).
+ * - Cuando existe `trackStats` (v3 de Rust), usa la energía filtrada (~100 Hz) y el pico real de cada pista
+ *   en lugar de los picos dibujados, así el cálculo en vivo coincide con el recálculo al parar.
+ * - Separar `peakDeltaDb` de `avgDeltaDb` evita inventar margen falso cuando bajas 2 pistas pero la batería
+ *   (la que marca el pico máximo) sigue arriba.
  */
-export function computeMixDeltaDb(
+export function computeMixDelta(
   baseTracks: readonly SongProject['tracks'][number][],
-  nowTracks: readonly SongProject['tracks'][number][]
-): number | null {
-  let baseEnergy = 0;
+  nowTracks: readonly SongProject['tracks'][number][],
+  trackStats?: Record<string, TrackLoudnessStat>
+): { avgDeltaDb: number; peakDeltaDb: number } | null {
+  const powerWeight = (t: SongProject['tracks'][number]): number => {
+    const stat = trackStats?.[t.id];
+    if (stat && finite(stat.rmsPower) && stat.rmsPower > 0) return stat.rmsPower;
+    const w = trackPeakWeight(t);
+    return w * w;
+  };
+  const peakWeight = (t: SongProject['tracks'][number]): number => {
+    const stat = trackStats?.[t.id];
+    if (stat && finite(stat.peak) && stat.peak > 0) return stat.peak;
+    return trackPeakWeight(t);
+  };
+
+  let basePower = 0;
+  let basePeak = 0;
   for (const t of baseTracks) {
     if (!isLiftableMusicTrack(t)) continue;
-    const e = t.gain * trackPeakWeight(t);
-    baseEnergy += e * e;
+    basePower += t.gain * t.gain * powerWeight(t);
+    basePeak = Math.max(basePeak, t.gain * peakWeight(t));
   }
-  let nowEnergy = 0;
+  let nowPower = 0;
+  let nowPeak = 0;
   for (const t of nowTracks) {
     if (!isLiftableMusicTrack(t)) continue;
-    const e = t.gain * trackPeakWeight(t);
-    nowEnergy += e * e;
+    nowPower += t.gain * t.gain * powerWeight(t);
+    nowPeak = Math.max(nowPeak, t.gain * peakWeight(t));
   }
-  if (baseEnergy <= 1e-10 || nowEnergy <= 1e-10) return null;
-  return 10 * Math.log10(nowEnergy / baseEnergy);
+  if (basePower <= 1e-12 || nowPower <= 1e-12) return null;
+  const avgDeltaDb = 10 * Math.log10(nowPower / basePower);
+  const peakDeltaDb =
+    basePeak > 1e-8 && nowPeak > 1e-8 ? 20 * Math.log10(nowPeak / basePeak) : avgDeltaDb;
+  return { avgDeltaDb, peakDeltaDb };
+}
+
+/** Atajo de compatibilidad que devuelve solo el cambio promedio en dB (`avgDeltaDb`). */
+export function computeMixDeltaDb(
+  baseTracks: readonly SongProject['tracks'][number][],
+  nowTracks: readonly SongProject['tracks'][number][],
+  trackStats?: Record<string, TrackLoudnessStat>
+): number | null {
+  return computeMixDelta(baseTracks, nowTracks, trackStats)?.avgDeltaDb ?? null;
 }
 
 /**
  * Calcula al instante (sin parar ni leer disco) el ajuste automático de salida tras mover faders/mutes en vivo,
- * desplazando la medida real de la canción en el mismo `deltaDb` que cambiaron los faders activos.
+ * desplazando el volumen promedio por `avgDeltaDb` y el pico máximo por `peakDeltaDb`.
  *
  * - Funciona en ambos sentidos (al subir **y** al bajar faders de golpe en vivo) sin tener que dar Stop.
  * - Solo depende de la posición de los faders, nunca de si la canción está en estrofa suave o coro fuerte:
@@ -530,20 +558,20 @@ export function computeLiveAdjustedLevel(
   if (!settings.enabled || !song.loudness) {
     return computeSongLevelAdjustment(song, settings);
   }
-  const deltaDb = computeMixDeltaDb(baseTracks, song.tracks);
-  if (deltaDb === null || Math.abs(deltaDb) < 0.05) {
+  const delta = computeMixDelta(baseTracks, song.tracks, song.loudness.trackStats);
+  if (!delta || (Math.abs(delta.avgDeltaDb) < 0.05 && Math.abs(delta.peakDeltaDb) < 0.05)) {
     return computeSongLevelAdjustment(song, settings);
   }
   const shiftedLoudness = {
     ...song.loudness,
     integratedLufs: finite(song.loudness.integratedLufs)
-      ? song.loudness.integratedLufs + deltaDb
+      ? song.loudness.integratedLufs + delta.avgDeltaDb
       : song.loudness.integratedLufs,
     truePeakDbtp: finite(song.loudness.truePeakDbtp)
-      ? song.loudness.truePeakDbtp + deltaDb
+      ? song.loudness.truePeakDbtp + delta.peakDeltaDb
       : song.loudness.truePeakDbtp,
     samplePeakDbfs: finite(song.loudness.samplePeakDbfs)
-      ? song.loudness.samplePeakDbfs + deltaDb
+      ? song.loudness.samplePeakDbfs + delta.peakDeltaDb
       : song.loudness.samplePeakDbfs,
   };
   return computeSongLevelAdjustment({ loudness: shiftedLoudness }, settings);

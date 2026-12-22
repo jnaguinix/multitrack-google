@@ -1831,6 +1831,7 @@ mod tests {
             signature: "v1:48000:abc".to_string(),
             reference_version: 1,
             analyzed_at: 1,
+            track_stats: Default::default(),
         }
     }
 

@@ -6,6 +6,7 @@ import {
   applyMixLiftDb,
   captureMixLiftUndo,
   computeLiveAdjustedLevel,
+  computeMixDelta,
   computeMixDeltaDb,
   computeSongLevelAdjustment,
   dbToLinear,
@@ -321,6 +322,27 @@ assertNoJargon(formatWindowBadge(active));
   // Mutear todas las pistas de música: delta null (silencio sigue siendo silencio).
   const allMuted = baseTracks.map((t) => (t.role === 'click' ? t : { ...t, muted: true }));
   assert.equal(computeMixDeltaDb(baseTracks, allMuted), null);
+
+  // 15. Con `trackStats` (v3): si bajas Piano pero Batería (pico dominante) sigue arriba,
+  // `peakDeltaDb` se queda en 0 dB y NO inventa un margen falso que cambie al parar.
+  const statsLoudness = {
+    ...baseLoudness,
+    integratedLufs: -18,
+    truePeakDbtp: -2,
+    samplePeakDbfs: -2,
+    referenceVersion: 3,
+    trackStats: {
+      t1: { rmsPower: 0.05, peak: 0.25 }, // Piano: aporta mitad de energía pero pico bajo
+      t2: { rmsPower: 0.05, peak: 0.80 }, // Batería: marca el pico real (−2 dB)
+    },
+  };
+  const pianoDownOnly = baseTracks.map((t) => (t.id === 't1' ? { ...t, gain: dbToLinear(-20) } : t));
+  const deltaPartial = computeMixDelta(baseTracks, pianoDownOnly, statsLoudness.trackStats)!;
+  assert.ok(deltaPartial.avgDeltaDb < -2.5, `promedio bajó ~−3 dB (${deltaPartial.avgDeltaDb})`);
+  assert.ok(Math.abs(deltaPartial.peakDeltaDb) < 0.05, `pico sigue en Batería (0 dB, obtuve ${deltaPartial.peakDeltaDb})`);
+  const adjPartial = computeLiveAdjustedLevel({ tracks: pianoDownOnly, loudness: statsLoudness }, baseTracks, strongPreset);
+  // Con techo −1 dB y pico real aún en −2 dB, solo puede subir +1 dB (coincide con Rust al parar).
+  assert.ok(Math.abs(adjPartial.autoGainDb - 1.0) < 0.1, `esperaba tope de techo +1,0 dB, obtuve ${adjPartial.autoGainDb}`);
 }
 
-console.log('outputLevelPolicy: OK (14 casos)');
+console.log('outputLevelPolicy: OK (15 casos)');
