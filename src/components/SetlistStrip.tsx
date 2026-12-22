@@ -202,7 +202,7 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
                   className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-300/90"
                   title={levelAdj.summary}
                 >
-                  Auto {levelAdj.label}
+                  {levelAdj.label}
                 </div>
               )}
 
