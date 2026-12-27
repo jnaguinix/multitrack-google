@@ -77,7 +77,7 @@ export function useProjectActivation({
         }
 
         const playable = normalizedProj.tracks.length === 0 || audioEngine.hasPlayableAudio();
-        if (!playable) {
+        if (!playable && !audioEngine.getLastCacheError(normalizedProj.id)) {
           showToast(
             `No se pudo cargar el audio de "${normalizedProj.title}". Revisa que los archivos originales existan y estén permitidos (Biblioteca → Reubicar archivos).`
           );

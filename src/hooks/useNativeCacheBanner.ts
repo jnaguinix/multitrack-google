@@ -32,19 +32,43 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
   }, [isDesktopApp]);
 
   useEffect(() => {
-    if (isDesktopApp && currentProject && currentProject.tracks.length > 0) {
-      if (nativeAudioEngine.isProjectImporting(currentProject.id)) {
+    if (!isDesktopApp || !currentProject || currentProject.tracks.length === 0) {
+      setMissingNativeCache(false);
+      return;
+    }
+    const projId = currentProject.id;
+    let cancelled = false;
+
+    const syncFromEngine = () => {
+      if (cancelled) return;
+      if (nativeAudioEngine.isProjectImporting(projId)) {
         setMissingNativeCache(false);
         return;
       }
+      const ready = nativeAudioEngine.isNativeCacheReady(projId);
+      const hasErr = Boolean(nativeAudioEngine.getLastCacheError(projId));
+      if (hasErr || ready === false) {
+        setMissingNativeCache(true);
+      } else if (ready === true) {
+        setMissingNativeCache(false);
+      }
+    };
+
+    const unsubscribe = nativeAudioEngine.subscribeCache(syncFromEngine);
+    syncFromEngine();
+
+    if (!nativeAudioEngine.isProjectImporting(projId)) {
       nativeAudioEngine.checkProjectCacheStatus(currentProject).then((st) => {
-        if (!nativeAudioEngine.isProjectImporting(currentProject.id)) {
+        if (!cancelled && !nativeAudioEngine.isProjectImporting(projId)) {
           setMissingNativeCache(!st.isReady);
         }
       });
-    } else {
-      setMissingNativeCache(false);
     }
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [currentProject?.id, isDesktopApp]);
 
   /** Botón «Generar caché nativa» del aviso. */

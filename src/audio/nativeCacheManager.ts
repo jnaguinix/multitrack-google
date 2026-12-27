@@ -336,6 +336,7 @@ export class NativeCacheManager {
 
     try {
       this.lastErrorByProject.delete(project.id);
+      debugMode.trace('carga', () => `generar caché nativa: «${project.title}» (${project.tracks.length} pistas)`);
       onProgress?.(5, 'Comprobando rutas de origen...');
 
       // 1. INTENTO 1: Rutas de archivos originales en disco (track.filePath)
@@ -361,6 +362,7 @@ export class NativeCacheManager {
           const problem = importIncompleteReason(res, project.tracks.map((t) => t.id));
           if (!problem && res?.tracks && res.tracks.length > 0) {
             this.lastErrorByProject.delete(project.id);
+            debugMode.trace('carga', () => `caché nativa lista para «${project.title}» (${res.tracks.length} pistas)`);
             onProgress?.(100, `¡Caché nativa generada para ${res.tracks.length} pistas!`);
             this.notify();
             await this.checkProjectCacheStatus(project);

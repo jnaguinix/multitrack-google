@@ -10,6 +10,8 @@
  * solo importa el último), con lo que el tráfico por la interfaz de comandos baja mucho.
  */
 
+import { debugMode, describeError, summarizeArgs } from '../utils/debugMode';
+
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 export interface ControlOp {
@@ -77,8 +79,10 @@ export class ControlQueue {
         this.onSend(op);
         try {
           await invoke(op.cmd, op.args);
+          debugMode.trace('controles', () => `${op.cmd} ${summarizeArgs(op.args)} → ok`);
         } catch (error) {
           this.errorCount += 1;
+          debugMode.error(`control ${op.cmd}`, describeError(error));
           this.onError(op, error);
         }
       }

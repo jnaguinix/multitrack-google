@@ -260,21 +260,36 @@ pub async fn audio_import_tracks(
     // La caché de esta canción va a cambiar: lo que se estuviera midiendo ya no vale.
     state.loudness.cancel(&project_id);
 
-    // 1. Check free disk space before starting (with 1.2x safety margin)
+    // 1. Comprobar espacio libre real antes de empezar (solo para pistas que aún no tienen caché válida;
+    //    un MP3 comprimido se expande ~10× a PCM 48 kHz estéreo, mientras un WAV ocupa ~2× con el temporal).
     let mut total_estimated_needed: u64 = 0;
+    let mut has_long_track = false;
     for file in &files {
-        let size = std::fs::metadata(&file.file_path).map(|m| m.len()).unwrap_or(20 * 1024 * 1024);
-        total_estimated_needed += (size * 4).max(10 * 1024 * 1024);
+        let path = Path::new(&file.file_path);
+        if !cache::should_reconvert_track(&local_data, &project_id, sample_rate, &file.track_id, path) {
+            continue;
+        }
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(20 * 1024 * 1024);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let is_uncompressed = matches!(ext.as_str(), "wav" | "aif" | "aiff");
+        let multiplier: u64 = if is_uncompressed { 2 } else { 10 };
+        if (is_uncompressed && size > 60 * 1024 * 1024) || (!is_uncompressed && size > 12 * 1024 * 1024) {
+            has_long_track = true;
+        }
+        total_estimated_needed = total_estimated_needed.saturating_add((size.saturating_mul(multiplier)).max(10 * 1024 * 1024));
     }
-    cache::check_free_disk_space(&local_data, total_estimated_needed)?;
+    if total_estimated_needed > 0 {
+        cache::check_free_disk_space(&local_data, total_estimated_needed)?;
+    }
 
     let start_all = std::time::Instant::now();
     let total_tracks = files.len();
     let cancel_flag = state.create_import_cancel_flag(&project_id).await;
 
-    // Use up to 3-4 concurrent workers on multi-core systems to decode rapidly without starving I/O
+    // En canciones largas (~9–10 min), acotar a 2 hilos evita picos > 1,5 GB de RAM en PCs de 4 núcleos.
+    let max_workers = if has_long_track { 2 } else { 4 };
     let concurrency = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(2, 4))
+        .map(|n| (n.get() / 2).clamp(2, max_workers))
         .unwrap_or(2);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     let tracker = Arc::new(import::ImportProgressTracker::new(total_tracks));

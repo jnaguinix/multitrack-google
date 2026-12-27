@@ -455,12 +455,14 @@ pub fn decode_audio_stream(
         }
 
         // Parche preventivo para tramas MP3 FhG/Audition en el límite exacto de `main_data` (evita fallo de Symphonia).
-        let patched_packet = if is_mp3 && packet.trim_start() == 0 && packet.trim_end() == 0 {
+        let patched_packet = if is_mp3 {
             patch_mp3_exact_boundary_packet(packet.buf()).map(|buf| {
-                symphonia::core::formats::Packet::new_from_boxed_slice(
+                symphonia::core::formats::Packet::new_trimmed_from_boxed_slice(
                     packet.track_id(),
                     packet.ts(),
                     packet.dur(),
+                    packet.trim_start(),
+                    packet.trim_end(),
                     buf.into_boxed_slice(),
                 )
             })
