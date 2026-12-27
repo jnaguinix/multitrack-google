@@ -66,19 +66,27 @@ interface MissingCacheBannerProps {
 export const MissingCacheBanner: React.FC<MissingCacheBannerProps> = ({ project, isGenerating, progress, onGenerate }) => {
   // Avance REAL por pista (evento audio://import-progress), no los saltos 5/15/100 %.
   const liveProgress = project ? nativeAudioEngine.formatImportProgress(project.id) : null;
+  const lastError = project ? nativeAudioEngine.getLastCacheError(project.id) : null;
   const isBusy = isGenerating || Boolean(liveProgress);
   return (
-    <div className="bg-amber-950/90 border-b border-amber-800/80 text-amber-200 px-4 py-2 flex items-center justify-between text-xs z-50 shadow-md">
-      <div className="flex items-center gap-2">
-        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-        <span>
-          La canción actual <strong>"{project?.title}"</strong> no dispone de caché PCM nativa para este dispositivo.
-          {liveProgress
-            ? ` (${liveProgress})`
-            : isGenerating
-            ? ` (${progress.percent}% - ${progress.text})`
-            : ''}
-        </span>
+    <div className="bg-amber-950/90 border-b border-amber-800/80 text-amber-200 px-4 py-2 flex items-center justify-between gap-3 text-xs z-50 shadow-md">
+      <div className="flex items-start gap-2 min-w-0">
+        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <div className="min-w-0">
+          <span>
+            La canción actual <strong>"{project?.title}"</strong> no dispone de caché PCM nativa para este dispositivo.
+            {liveProgress
+              ? ` (${liveProgress})`
+              : isGenerating
+              ? ` (${progress.percent}% - ${progress.text})`
+              : ''}
+          </span>
+          {!isBusy && lastError && (
+            <div className="text-amber-300/90 mt-0.5 truncate" title={lastError}>
+              Detalle: {lastError}
+            </div>
+          )}
+        </div>
       </div>
       <button
         type="button"

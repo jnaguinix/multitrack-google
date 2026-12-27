@@ -70,7 +70,7 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
           setMissingNativeCache(false);
           await nativeAudioEngine.loadProject(project);
           showToast(`Caché nativa lista para "${project.title}".`);
-        } else {
+        } else if (!nativeAudioEngine.getLastCacheError(project.id)) {
           showToast(`No se pudo generar la caché nativa para "${project.title}".`);
         }
       } catch (err: any) {

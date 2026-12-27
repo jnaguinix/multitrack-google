@@ -15,6 +15,7 @@ let progressHandler: Handler | null = null;
 let cacheReady = false;
 let importCalls = 0;
 let failNextImport = false;
+let failAllTracksWithErrors: string[] | null = null;
 let filesMissing = false;
 let dialogCalls = 0;
 let dialogAnswer: string | null = null;
@@ -43,6 +44,13 @@ const fakeInvoke = async (cmd: string, args: any = {}) => {
         failNextImport = false;
         emit({ project_id: args.projectId, track_index: 0, total_tracks: total, track_name: 't', percent: 0, completed: false });
         throw new Error('disco desconectado');
+      }
+      if (failAllTracksWithErrors) {
+        const errs = failAllTracksWithErrors;
+        failAllTracksWithErrors = null;
+        emit({ project_id: args.projectId, track_index: total, total_tracks: total, track_name: 'Completado', percent: 100, completed: true });
+        cacheReady = false;
+        return { tracks: [], errors: errs };
       }
       for (let i = 0; i < total; i++) {
         emit({
@@ -254,6 +262,27 @@ async function main() {
   await engine.reopenDevice();
   assert(disconnectedEvents.join() === 'false', 'reabrir con éxito apaga el aviso');
   console.log('OK 11: reabrir con fallo mantiene el aviso; con éxito lo quita');
+
+  // 12. Si fallan TODAS las pistas (`tracks: []`, `errors: [...]`), NO se traga `res.errors`, queda en
+  //     `getLastCacheError` y se registra en `debugMode` (Diagnóstico), y `loadProject` no pisa el aviso.
+  const { debugMode } = await import('../src/utils/debugMode');
+  debugMode.clear();
+  filesMissing = false;
+  cacheReady = false;
+  notices.length = 0;
+  failAllTracksWithErrors = ['Bass: archivo dañado (mpa: test)'];
+  const ok12 = await engine.generateNativeCacheForProject(project);
+  assert(ok12 === false, 'con todas las pistas fallidas devuelve false');
+  const lastErr = engine.getLastCacheError(project.id);
+  assert(Boolean(lastErr && lastErr.includes('mpa: test')), `getLastCacheError debe guardar el motivo real: ${lastErr}`);
+  assert(notices.some((n) => n.includes('mpa: test')), `el aviso al usuario incluye el motivo real: ${JSON.stringify(notices)}`);
+  assert(debugMode.all().some((e) => e.category === 'error' && e.detail.includes('mpa: test')), 'el error queda anotado en Diagnóstico');
+  // `loadProject` con fallo de caché no pisa el aviso real con el genérico "no dispone de caché PCM nativa".
+  notices.length = 0;
+  failAllTracksWithErrors = ['Guide: fallo concreto'];
+  await engine.loadProject(project);
+  assert(notices.length === 1 && notices[0].includes('fallo concreto'), `loadProject no debe pisar el error real: ${JSON.stringify(notices)}`);
+  console.log('OK 12: fallo total de pistas conserva res.errors, avisa con detalle y registra en Diagnóstico');
 
   console.log('\nTODAS LAS PRUEBAS PASARON');
   process.exit(0);

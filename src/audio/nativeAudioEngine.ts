@@ -167,6 +167,11 @@ export class NativeAudioEngine {
     return this.cache.isNativeCacheReady(projectId);
   }
 
+  /** Último error real al generar la caché de esta canción (visible en el aviso y Diagnóstico). */
+  public getLastCacheError(projectId: string): string | null {
+    return this.cache.getLastCacheError(projectId);
+  }
+
   /** Consulta varias canciones a la vez (p. ej. el setlist al abrir la app o al cambiar). */
   public refreshCacheStatuses(projects: SongProject[]): Promise<void> {
     return this.cache.refreshCacheStatuses(projects);
@@ -692,7 +697,10 @@ export class NativeAudioEngine {
           const success = await this.generateNativeCacheForProject(project, onProgress);
           if (!success) {
             this.loadedProjectId = null;
-            this.onNoticeCallback?.(`La canción "${project.title}" no dispone de caché PCM nativa.`);
+            // Si `generateNativeCacheForProject` ya avisó del error real, no pisar ese toast con el mensaje genérico.
+            if (!this.cache.getLastCacheError(project.id)) {
+              this.onNoticeCallback?.(`La canción "${project.title}" no dispone de caché PCM nativa.`);
+            }
             return { peaksMap, wasCancelled: false };
           }
         }

@@ -222,6 +222,153 @@ fn push_silence(channels: &mut [Vec<f32>], frames: usize) {
     }
 }
 
+/// Lee `bit_len` bits (1..=16) big-endian desde `buf` a partir del desplazamiento `bit_pos`.
+fn read_bits_be(buf: &[u8], bit_pos: usize, bit_len: usize) -> u32 {
+    let mut val = 0u32;
+    for i in 0..bit_len {
+        let pos = bit_pos + i;
+        let byte = buf[pos >> 3];
+        let bit = (byte >> (7 - (pos & 7))) & 1;
+        val = (val << 1) | u32::from(bit);
+    }
+    val
+}
+
+/// Escribe `bit_len` bits (1..=16) big-endian en `buf` a partir del desplazamiento `bit_pos`.
+fn write_bits_be(buf: &mut [u8], bit_pos: usize, bit_len: usize, val: u32) {
+    for i in 0..bit_len {
+        let pos = bit_pos + i;
+        let shift = bit_len - 1 - i;
+        let bit = ((val >> shift) & 1) as u8;
+        let mask = 1u8 << (7 - (pos & 7));
+        if bit != 0 {
+            buf[pos >> 3] |= mask;
+        } else {
+            buf[pos >> 3] &= !mask;
+        }
+    }
+}
+
+/// Corrige un bug conocido de `symphonia-bundle-mp3 0.5.5` (`mpa: invalid main_data offset`) en tramas MP3
+/// válidas (muy frecuente en MP3 exportados con Adobe Audition / Fraunhofer FhG 320 kbps):
+///
+/// Cuando los primeros gránulos rellenan EXACTAMENTE el 100 % de `main_data` (p. ej. `4092 + 3300 = 7392 bits =
+/// 924 bytes`) y el siguiente gránulo es silencio puro (`part2_3_length == 0`), Symphonia comprueba
+/// `byte_index < main_data.len()` (`924 < 924`, falso) antes de ver que `part2_3_length == 0`, y aborta la trama.
+///
+/// Reducir en 1 bit de relleno el último gránulo no vacío deja `byte_index = main_data.len() - 1 < main_data.len()`,
+/// permitiendo a Symphonia decodificar ambos gránulos con su overlap-add IMDCT intacto y sin vaciar el bit reservoir.
+fn patch_mp3_exact_boundary_packet(buf: &[u8]) -> Option<Vec<u8>> {
+    if buf.len() < 13 {
+        return None;
+    }
+    let header = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    // Sincronía MPEG (11 bits en 1) + Layer 3 (0b01).
+    if (header & 0xFFE0_0000) != 0xFFE0_0000 || ((header >> 17) & 0x3) != 0b01 {
+        return None;
+    }
+    let is_mpeg1 = match (header >> 19) & 0x3 {
+        0b11 => true,
+        0b10 | 0b00 => false,
+        _ => return None,
+    };
+    let has_crc = ((header >> 16) & 0x1) == 0;
+    let mono = ((header >> 6) & 0x3) == 0b11;
+    let side_offset = 4 + if has_crc { 2 } else { 0 };
+    let (side_len, mdb_bits, prefix_bits, gr_ch_count, stride_bits) = match (is_mpeg1, mono) {
+        (true, false) => (32usize, 9usize, 20usize, 4usize, 59usize),
+        (true, true) => (17, 9, 18, 2, 59),
+        (false, false) => (17, 8, 10, 2, 63),
+        (false, true) => (9, 8, 9, 1, 63),
+    };
+    if buf.len() < side_offset + side_len {
+        return None;
+    }
+    let main_data_bytes = buf.len() - side_offset - side_len;
+    if main_data_bytes == 0 {
+        return None;
+    }
+    let side = &buf[side_offset..side_offset + side_len];
+    // Solo tramas autosuficientes (`main_data_begin == 0`) para no depender de bytes de tramas anteriores.
+    if read_bits_be(side, 0, mdb_bits) != 0 {
+        return None;
+    }
+    let mut lengths = [0u32; 4];
+    for (i, slot) in lengths.iter_mut().take(gr_ch_count).enumerate() {
+        *slot = read_bits_be(side, prefix_bits + i * stride_bits, 12);
+    }
+
+    let main_data_bits = (main_data_bytes * 8) as u32;
+    let mut sum = 0u32;
+    let mut last_nonzero: Option<usize> = None;
+    let mut hits_zero_at_boundary = false;
+    for (i, &len) in lengths.iter().take(gr_ch_count).enumerate() {
+        if len == 0 {
+            if sum == main_data_bits && last_nonzero.is_some() {
+                hits_zero_at_boundary = true;
+                break;
+            }
+        } else {
+            sum = sum.saturating_add(len);
+            last_nonzero = Some(i);
+        }
+    }
+    if !hits_zero_at_boundary {
+        return None;
+    }
+    let fix_idx = last_nonzero?;
+    let prev_len = lengths[fix_idx];
+    if prev_len == 0 {
+        return None;
+    }
+    let mut patched = buf.to_vec();
+    write_bits_be(
+        &mut patched[side_offset..side_offset + side_len],
+        prefix_bits + fix_idx * stride_bits,
+        12,
+        prev_len - 1,
+    );
+    Some(patched)
+}
+
+/// Vuelca un bloque decodificado en `channels`, manteniendo alineados L/R incluso si un MP3 VBR cambia
+/// entre mono y estéreo en medio del archivo.
+fn push_decoded_audio(
+    channels: &mut Vec<Vec<f32>>,
+    sample_buf: &mut Option<symphonia::core::audio::SampleBuffer<f32>>,
+    audio_buf: symphonia::core::audio::AudioBufferRef<'_>,
+) {
+    let spec = *audio_buf.spec();
+    let duration = audio_buf.capacity() as u64;
+    let needs_new = match sample_buf.as_ref() {
+        Some(sb) => sb.capacity() < audio_buf.frames() * spec.channels.count(),
+        None => true,
+    };
+    if needs_new {
+        *sample_buf = Some(symphonia::core::audio::SampleBuffer::new(duration, spec));
+    }
+    let sbuf = sample_buf.as_mut().unwrap();
+    sbuf.copy_interleaved_ref(audio_buf);
+
+    let samples = sbuf.samples();
+    let actual_channels = spec.channels.count();
+    if actual_channels == 1 {
+        channels[0].extend_from_slice(samples);
+        if channels.len() >= 2 {
+            channels[1].extend_from_slice(samples);
+        }
+    } else if actual_channels >= 2 {
+        if channels.len() < 2 {
+            let prev_mono = channels[0].clone();
+            channels.push(prev_mono);
+        }
+        for chunk in samples.chunks_exact(actual_channels) {
+            channels[0].push(chunk[0]);
+            channels[1].push(chunk[1]);
+        }
+    }
+}
+
 /// Decodes an audio stream from any `MediaSourceStream` using `symphonia`.
 /// Supports cooperative cancellation via `cancel_flag`.
 pub fn decode_audio_stream(
@@ -250,21 +397,24 @@ pub fn decode_audio_stream(
         .ok_or_else(|| format!("No se encontró pista de audio válida en '{file_label}'"))?;
 
     let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+    let is_mp3 = codec_params.codec == symphonia::core::codecs::CODEC_TYPE_MP3;
     // Duración declarada por el contenedor: sirve para detectar archivos truncados (A13).
-    let declared_frames = track.codec_params.n_frames;
-    let original_sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
-    let original_channels = track.codec_params.channels.map(|c| c.count() as u16).unwrap_or(2);
-    let bits_per_sample = track.codec_params.bits_per_sample;
+    let declared_frames = codec_params.n_frames;
+    let original_sample_rate = codec_params.sample_rate.unwrap_or(44100);
+    let original_channels = codec_params.channels.map(|c| c.count() as u16).unwrap_or(2);
+    let bits_per_sample = codec_params.bits_per_sample;
 
     let dec_opts: symphonia::core::codecs::DecoderOptions = Default::default();
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &dec_opts)
+        .make(&codec_params, &dec_opts)
         .map_err(|e| format!("Códec de audio no soportado en '{file_label}': {e}"))?;
 
     let mut channels: Vec<Vec<f32>> = vec![Vec::new(); (original_channels as usize).max(1)];
     let mut sample_buf: Option<symphonia::core::audio::SampleBuffer<f32>> = None;
     // Fotogramas de paquetes corruptos que se sustituyeron por silencio para no desplazar el resto.
     let mut damaged_frames: u64 = 0;
+    let mut last_decode_error: Option<&'static str> = None;
 
     loop {
         if let Some(flag) = cancel_flag {
@@ -304,30 +454,41 @@ pub fn decode_audio_stream(
             continue;
         }
 
-        match decoder.decode(&packet) {
-            Ok(audio_buf) => {
-                let spec = *audio_buf.spec();
-                let duration = audio_buf.capacity() as u64;
+        // Parche preventivo para tramas MP3 FhG/Audition en el límite exacto de `main_data` (evita fallo de Symphonia).
+        let patched_packet = if is_mp3 && packet.trim_start() == 0 && packet.trim_end() == 0 {
+            patch_mp3_exact_boundary_packet(packet.buf()).map(|buf| {
+                symphonia::core::formats::Packet::new_from_boxed_slice(
+                    packet.track_id(),
+                    packet.ts(),
+                    packet.dur(),
+                    buf.into_boxed_slice(),
+                )
+            })
+        } else {
+            None
+        };
+        let active_packet = patched_packet.as_ref().unwrap_or(&packet);
 
-                let sbuf = sample_buf.get_or_insert_with(|| {
-                    symphonia::core::audio::SampleBuffer::new(duration, spec)
-                });
-                sbuf.copy_interleaved_ref(audio_buf);
-
-                let samples = sbuf.samples();
-                let actual_channels = spec.channels.count();
-
-                if actual_channels == 1 {
-                    channels[0].extend_from_slice(samples);
-                } else if actual_channels >= 2 {
-                    if channels.len() < 2 {
-                        channels.resize(2, Vec::new());
-                    }
-                    for chunk in samples.chunks_exact(actual_channels) {
-                        channels[0].push(chunk[0]);
-                        channels[1].push(chunk[1]);
-                    }
+        let decode_result = match decoder.decode(active_packet) {
+            Ok(audio_buf) => Ok(audio_buf),
+            // En MP3 VBR con cambios mono↔estéreo entre tramas, Symphonia rechaza reutilizar el búfer:
+            // recrear el decodificador sobre el mismo paquete permite decodificar la trama real sin pérdida.
+            Err(symphonia::core::errors::Error::DecodeError(msg))
+                if is_mp3 && msg.contains("invalid audio buffer signal spec") =>
+            {
+                if let Ok(fresh) = symphonia::default::get_codecs().make(&codec_params, &dec_opts) {
+                    decoder = fresh;
+                    decoder.decode(active_packet)
+                } else {
+                    Err(symphonia::core::errors::Error::DecodeError(msg))
                 }
+            }
+            Err(e) => Err(e),
+        };
+
+        match decode_result {
+            Ok(audio_buf) => {
+                push_decoded_audio(&mut channels, &mut sample_buf, audio_buf);
             }
             Err(symphonia::core::errors::Error::DecodeError(msg)) => {
                 // Paquete corrupto: se conserva la línea temporal rellenando su duración con silencio.
@@ -338,7 +499,10 @@ pub fn decode_audio_stream(
                         "Paquete corrupto en '{file_label}' ({msg}) y sin duración conocida: no se puede conservar la sincronía"
                     ));
                 }
-                tracing::warn!("Paquete corrupto en {file_label} ({msg}): se sustituyen {dur} fotogramas por silencio");
+                if last_decode_error.is_none() {
+                    tracing::warn!("Paquete corrupto en {file_label} ({msg}): se sustituyen {dur} fotogramas por silencio");
+                }
+                last_decode_error = Some(msg);
                 push_silence(&mut channels, dur as usize);
                 damaged_frames += dur;
             }
@@ -364,8 +528,9 @@ pub fn decode_audio_stream(
         }
     }
     if decoded_frames > 0 && damaged_frames * 100 > decoded_frames {
+        let detail = last_decode_error.map(|m| format!(" ({m})")).unwrap_or_default();
         return Err(format!(
-            "'{file_label}' tiene demasiado audio dañado: {damaged_frames} de {decoded_frames} fotogramas"
+            "'{file_label}' tiene demasiado audio dañado: {damaged_frames} de {decoded_frames} fotogramas{detail}"
         ));
     }
 
@@ -1340,5 +1505,44 @@ mod tests {
                   32766.5, -32766.5, 32767.0, -32767.0, 32767.5, -32767.5, 32768.0, -32768.0, f32::NAN] {
             assert_eq!(v.round() as i32, round_half_away_fast(v), "difiere en el límite {v}");
         }
+    }
+
+    /// Trama MP3 real de 960 bytes (MPEG-1 Layer III, 320 kbps, 48 kHz, Joint Stereo, Adobe Audition CS6 / FhG)
+    /// donde Gr0 llena exactamente los 924 bytes de `main_data` (`4092 + 3300 = 7392 bits`) y Gr1 tiene 0 bits.
+    /// `symphonia-bundle-mp3 0.5.5` falla con `mpa: invalid main_data offset` sin el parche preventivo.
+    fn make_fhg_boundary_mp3_frame() -> Vec<u8> {
+        let mut frame = vec![0xFFu8; 960];
+        let prefix: [u8; 36] = [
+            255, 251, 228, 64, // header MPEG-1 L3 320 kbps 48 kHz Joint Stereo
+            0, 0, 15, 252, 0, 75, 128, 0, 0, 9, 156, 128, 9, 112, 0, 0, 1, 0, 0, 1, 46, 0, 0, 0, 32, 0, 0, 37, 192, 0,
+            0, 4,
+        ];
+        frame[..36].copy_from_slice(&prefix);
+        frame
+    }
+
+    #[test]
+    fn test_mp3_fhg_boundary_frame_se_parchea_y_decodifica_sin_error() {
+        let frame = make_fhg_boundary_mp3_frame();
+        // El parche reduce en 1 bit el último gránulo no vacío (3300 -> 3299) y deja intacto el resto.
+        let patched = patch_mp3_exact_boundary_packet(&frame).expect("debe detectar trama en el límite de 924 bytes");
+        assert_eq!(read_bits_be(&patched[4..36], 20, 12), 4092);
+        assert_eq!(read_bits_be(&patched[4..36], 20 + 59, 12), 3299);
+        assert_eq!(read_bits_be(&patched[4..36], 20 + 118, 12), 0);
+        assert_eq!(read_bits_be(&patched[4..36], 20 + 177, 12), 0);
+        // Una trama ya parcheada (o con main_data_begin != 0) no se vuelve a tocar.
+        assert!(patch_mp3_exact_boundary_packet(&patched).is_none());
+
+        // Varias tramas seguidas deben decodificarse limpias con 0 fotogramas dañados.
+        let mut mp3_bytes = Vec::with_capacity(960 * 12);
+        for _ in 0..12 {
+            mp3_bytes.extend_from_slice(&frame);
+        }
+        let info = decode_audio_bytes(mp3_bytes, "fhg_silencio.mp3", None)
+            .expect("debe decodificar sin error las tramas FhG en límite exacto");
+        assert_eq!(info.sample_rate, 48_000);
+        assert_eq!(info.channels.len(), 2);
+        assert_eq!(info.channels[0].len(), 12 * 1152);
+        assert_eq!(info.channels[1].len(), 12 * 1152);
     }
 }

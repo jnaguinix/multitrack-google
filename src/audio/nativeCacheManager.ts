@@ -7,6 +7,7 @@ import { isPadOnlySong } from '../utils/padSong';
 import { loadProjectStemsFromDb, extractStemArrayBuffer } from '../storage/projectDb';
 import { pickNativeFolder, scanNativeFolder, checkFilesExist, importTrackBytesRaw } from '../utils/nativeDialog';
 import { matchScannedFilesToTracks } from '../utils/nativeImportPlan';
+import { debugMode } from '../utils/debugMode';
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -56,6 +57,8 @@ export class NativeCacheManager {
   private readonly generatingCachePromises = new Map<string, Promise<boolean>>();
   /** Último estado conocido de la caché PCM nativa por proyecto (para pintar la interfaz de forma síncrona). */
   private readonly nativeReadyByProject = new Map<string, boolean>();
+  /** Último error real al generar caché por proyecto (visible en el aviso y en Diagnóstico). */
+  private readonly lastErrorByProject = new Map<string, string>();
   /** Pistas de cada proyecto, para poder re-consultar el estado al terminar una importación. */
   private readonly trackIdsByProject = new Map<string, string[]>();
 
@@ -176,6 +179,11 @@ export class NativeCacheManager {
   public isNativeCacheReady(projectId: string): boolean | null {
     const v = this.nativeReadyByProject.get(projectId);
     return v === undefined ? null : v;
+  }
+
+  /** Último motivo real por el que falló la generación de caché de esta canción, o `null` si no hubo error. */
+  public getLastCacheError(projectId: string): string | null {
+    return this.lastErrorByProject.get(projectId) ?? null;
   }
 
   /** Guarda el estado y avisa a los suscriptores solo si cambió (evita redibujados en bucle). */
@@ -327,6 +335,7 @@ export class NativeCacheManager {
     if (!invoke) return false;
 
     try {
+      this.lastErrorByProject.delete(project.id);
       onProgress?.(5, 'Comprobando rutas de origen...');
 
       // 1. INTENTO 1: Rutas de archivos originales en disco (track.filePath)
@@ -351,13 +360,14 @@ export class NativeCacheManager {
 
           const problem = importIncompleteReason(res, project.tracks.map((t) => t.id));
           if (!problem && res?.tracks && res.tracks.length > 0) {
+            this.lastErrorByProject.delete(project.id);
             onProgress?.(100, `¡Caché nativa generada para ${res.tracks.length} pistas!`);
             this.notify();
             await this.checkProjectCacheStatus(project);
             return true;
           }
-          if (problem && res?.tracks && res.tracks.length > 0) {
-            // Caché parcial: se refresca el estado (no queda «lista») y se avisa con el motivo.
+          if (problem) {
+            // Caché parcial o totalmente fallida: refrescar estado y mostrar el motivo real (nunca ocultar `res.errors`).
             this.notify();
             await this.checkProjectCacheStatus(project);
             throw new Error(`Caché incompleta: ${problem}`);
@@ -440,19 +450,27 @@ export class NativeCacheManager {
         targetSampleRate: null,
       });
 
-      if (res?.tracks && res.tracks.length > 0) {
+      const problem = importIncompleteReason(res, project.tracks.map((t) => t.id));
+      if (!problem && res?.tracks && res.tracks.length > 0) {
+        this.lastErrorByProject.delete(project.id);
         this.notify();
         await this.checkProjectCacheStatus(project);
-        const problem = importIncompleteReason(res, project.tracks.map((t) => t.id));
-        if (problem) throw new Error(`Caché incompleta: ${problem}`);
         onProgress?.(100, `¡Caché nativa generada para ${res.tracks.length} pistas!`);
         return true;
+      }
+      if (problem) {
+        this.notify();
+        await this.checkProjectCacheStatus(project);
+        throw new Error(`Caché incompleta: ${problem}`);
       }
 
       throw new Error('No se generaron pistas en la caché.');
     } catch (err: any) {
       const msg = err?.message || String(err);
+      this.lastErrorByProject.set(project.id, msg);
+      debugMode.error(`caché (${project.title})`, msg);
       console.error('[NativeAudioEngine] Error generando caché nativa:', err);
+      this.notify();
       onProgress?.(0, `Error: ${msg}`);
       this.deps.notice(`Error al generar caché nativa: ${msg}`);
       return false;
