@@ -45,9 +45,30 @@
     font-optical-sizing: auto;
     text-rendering: optimizeLegibility;
     overflow-x: hidden;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
-  html { color-scheme: dark; }
+  /* Solo se puede seleccionar, copiar y pegar en campos editables y zonas de lectura explícitas. */
+  input,
+  textarea,
+  [contenteditable='true'],
+  [contenteditable=''],
+  .select-text {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .select-all {
+    -webkit-user-select: all;
+    user-select: all;
+  }
+
+  html {
+    color-scheme: dark;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 
   :focus-visible {
     outline: 2px solid var(--lt-accent);

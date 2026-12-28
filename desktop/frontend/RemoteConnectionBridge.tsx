@@ -432,7 +432,7 @@ export default memo(function RemoteConnectionBridge({ project, setlist, activati
             </div>
             {!editingPin && (
               <div className="lt-remote-pin-actions">
-                <strong className="lt-remote-pin-code" aria-label="PIN actual">{config.mixerPin || '----'}</strong>
+                <strong className="lt-remote-pin-code select-text" aria-label="PIN actual">{config.mixerPin || '----'}</strong>
                 <button
                   type="button"
                   className="lt-control"

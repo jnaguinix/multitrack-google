@@ -71,7 +71,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             La pantalla se detuvo por un error. Si había música sonando, sigue sonando: el audio no depende de la
             pantalla. Tus canciones y mezclas están guardadas.
           </p>
-          <p style={{ marginTop: 8, fontSize: 12, opacity: 0.75, wordBreak: 'break-word' }}>
+          <p className="select-text" style={{ marginTop: 8, fontSize: 12, opacity: 0.75, wordBreak: 'break-word' }}>
             {this.state.error instanceof Error ? this.state.error.message : String(this.state.error)}
           </p>
           <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: 8 }}>

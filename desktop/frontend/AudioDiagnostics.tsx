@@ -241,7 +241,7 @@ export const AudioDiagnostics: React.FC<Props> = ({ invoke, stats, playbackState
                     </button>
                   </span>
                 </div>
-                <ol className="max-h-48 overflow-y-auto font-mono text-[11px] leading-snug space-y-0.5" aria-label="Últimos eventos">
+                <ol className="max-h-48 overflow-y-auto font-mono text-[11px] leading-snug space-y-0.5 select-text" aria-label="Últimos eventos">
                   {visible.length === 0 && <li className="text-neutral-500">Sin eventos todavía.</li>}
                   {visible.map((e, i) => (
                     <li
