@@ -12,7 +12,7 @@ export const DropOverlay: React.FC<{ mode: 'files' | 'repertoire-song' }> = ({ m
             Suelta aquí para montar la canción en consola
           </h2>
           <p className="text-xs text-neutral-400 mt-1">
-            Se cargará en el Setlist y en el DAW inmediatamente.
+            Se cargará en el Setlist y en la consola inmediatamente.
           </p>
         </>
       ) : (
