@@ -34,7 +34,7 @@ export function useLibraryDeletion({
     const song = songToDeleteFromLibrary;
     setSongToDeleteFromLibrary(null);
 
-    if (currentProjectRef.current?.id === song.id && transport.isPlaying) {
+    if (currentProjectRef.current?.id === song.id && audioEngine.getTransportState().isPlaying) {
       audioEngine.stop();
     }
 
@@ -63,9 +63,12 @@ export function useLibraryDeletion({
       showToast(`"${song.title}" se eliminó, pero no se pudo borrar su caché de audio (queda ocupando disco). Detalle en la consola.`);
     }
 
-    const remaining = projects.filter((p) => p.id !== song.id);
-    setProjects(remaining);
-    if (currentProject?.id === song.id) {
+    // Usar actualización funcional y ref actual: tras el `await`, la lista de `projects` del cierre puede estar vieja.
+    void projects;
+    void currentProject;
+    void transport;
+    setProjects((prev) => prev.filter((p) => p.id !== song.id));
+    if (currentProjectRef.current?.id === song.id) {
       setCurrentProject(null);
     }
     if (!cacheError) showToast(`"${song.title}" eliminada de la biblioteca (archivos originales intactos)`);

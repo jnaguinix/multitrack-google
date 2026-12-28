@@ -41,7 +41,7 @@ export function useOptimization({
               await nativeAudioEngine.loadProject(projectToOptimize);
             }
             showToast(`Caché nativa lista para "${projectToOptimize.title}".`);
-          } else {
+          } else if (!nativeAudioEngine.getLastCacheError(projectToOptimize.id)) {
             showToast(`No se pudo generar la caché nativa para "${projectToOptimize.title}".`);
           }
         })

@@ -1836,6 +1836,46 @@ html { zoom: var(--ui-zoom); }
 .lt-library-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .lt-library-toolbar h2 { margin-right: auto; }
 .lt-library-toolbar .lt-picker-search { flex: 0 1 340px; min-width: 220px; }
+.lt-library-chip { min-height: 28px; padding-inline: 10px; font-size: 12px; }
+.lt-library-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--lt-line);
+  border-radius: 10px;
+  background: var(--lt-panel);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.lt-library-card:hover { border-color: color-mix(in srgb, var(--lt-text) 22%, var(--lt-line)); }
+.lt-library-card[data-current] {
+  border-color: color-mix(in srgb, var(--lt-accent) 60%, var(--lt-line));
+  background: color-mix(in srgb, var(--lt-accent) 6%, var(--lt-panel));
+}
+.lt-library-btn { min-height: 30px; padding-inline: 10px; font-size: 12px; gap: 4px; }
+.lt-library-btn[data-active] { border-color: color-mix(in srgb, var(--lt-accent) 65%, var(--lt-line)); color: var(--lt-accent); }
+.lt-library-more { min-height: 30px; width: 30px; }
+.lt-library-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--lt-line);
+  background: var(--lt-strip);
+  color: var(--lt-mut);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.lt-library-badge[data-tone='ready'] { color: var(--lt-text); }
+.lt-library-badge[data-tone='busy'] { border-color: color-mix(in srgb, var(--lt-accent) 45%, var(--lt-line)); color: var(--lt-accent); }
+.lt-library-badge[data-tone='warn'] { border-color: color-mix(in srgb, var(--lt-solo) 45%, var(--lt-line)); color: var(--lt-solo); }
+.lt-library-badge[data-tone='error'] { border-color: color-mix(in srgb, #f43f5e 50%, var(--lt-line)); color: #fda4af; }
+.lt-library-badge-btn { cursor: pointer; transition: border-color 140ms ease, color 140ms ease; }
+.lt-library-badge-btn:hover { border-color: var(--lt-accent); color: var(--lt-accent); }
 .lt-list-more { display: flex; justify-content: center; padding: 14px 0 6px; }
 
 /* Diálogos modales (<dialog>): el propio elemento cubre la ventana y centra el panel, así que un clic en su área vacía

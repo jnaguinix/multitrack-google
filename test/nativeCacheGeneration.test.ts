@@ -20,6 +20,7 @@ let filesMissing = false;
 let dialogCalls = 0;
 let dialogAnswer: string | null = null;
 let reopenFails = false;
+let statusTracks: any[] | null = null;
 const statusArgs: any[] = [];
 
 const emit = (payload: any) => progressHandler?.({ payload });
@@ -30,7 +31,12 @@ const fakeInvoke = async (cmd: string, args: any = {}) => {
     case 'audio_get_project_cache_status': {
       statusArgs.push(args);
       if (!Array.isArray(args.trackIds)) throw new Error('missing required key trackIds');
-      return { isReady: cacheReady, cachedTracksCount: cacheReady ? 3 : 0, totalTracksCount: 3 };
+      return {
+        isReady: cacheReady,
+        cachedTracksCount: statusTracks ? statusTracks.length : cacheReady ? 3 : 0,
+        totalTracksCount: 3,
+        ...(statusTracks ? { tracks: statusTracks } : {}),
+      };
     }
     case 'audio_check_files_exist':
       return (args.paths || []).map(() => !filesMissing);
@@ -283,6 +289,19 @@ async function main() {
   await engine.loadProject(project);
   assert(notices.length === 1 && notices[0].includes('fallo concreto'), `loadProject no debe pisar el error real: ${JSON.stringify(notices)}`);
   console.log('OK 12: fallo total de pistas conserva res.errors, avisa con detalle y registra en Diagnóstico');
+
+  // 13. Tamaño real de caché PCM en disco: estéreo = 4 bytes/fotograma, mono = 2 bytes/fotograma (antes contaba todo ×2).
+  cacheReady = true;
+  statusTracks = [
+    { trackId: 't1', frameCount: 1024 * 1024, channels: 2 }, // 4 MB
+    { trackId: 't2', frameCount: 1024 * 1024, channels: 1 }, // 2 MB
+  ];
+  await engine.checkProjectCacheStatus(project);
+  const info13 = engine.getNativeCacheInfo(project.id);
+  assert(info13?.cachedCount === 2 && info13.sizeBytes === 6 * 1024 * 1024, `bytes reales esperados 6 MB, obtuve ${JSON.stringify(info13)}`);
+  assert(engine.getProjectPcmEstimatedMB(project) === 6, `MB reales esperados 6, obtuve ${engine.getProjectPcmEstimatedMB(project)}`);
+  statusTracks = null;
+  console.log('OK 13: tamaño real de caché PCM diferencia mono (2 B) y estéreo (4 B)');
 
   console.log('\nTODAS LAS PRUEBAS PASARON');
   process.exit(0);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2, Music, ListMusic, Play } from 'lucide-react';
+import { ListMinus, Music, ListMusic, Play } from 'lucide-react';
 import { SongProject } from '../../types/project';
 import { formatMmSs } from '../TransportDeck';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/Dialog';
@@ -31,7 +31,7 @@ export const ConfirmSongActionModal: React.FC<ConfirmSongActionModalProps> = ({
 
   const isAlreadyInDaw = song.id === currentSongId;
   const durSec =
-    song.durationSec || ((song.totalBars || 24) * 4 * 60) / (song.bpm || 120);
+    song.durationSec || ((song.totalBars || 24) * (song.beatsPerBar || 4) * 60) / (song.bpm || 120);
 
   return (
     <Dialog label={`Montar «${song.title}»`} onClose={onClose} size="md">
@@ -53,7 +53,7 @@ export const ConfirmSongActionModal: React.FC<ConfirmSongActionModalProps> = ({
           </div>
         </dl>
         <p className="lt-dialog-note">
-          ¿Confirmas que deseas montar esta canción en el DAW ahora, o prefieres enviarla a la cola del Modo Setlist?
+          ¿Quieres abrir esta canción ahora en la consola o solo añadirla al Setlist?
         </p>
       </DialogBody>
       <DialogFooter className="lt-confirm-actions">
@@ -67,7 +67,7 @@ export const ConfirmSongActionModal: React.FC<ConfirmSongActionModalProps> = ({
           className="lt-control lt-btn-primary"
         >
           <Play size={14} className="fill-current" aria-hidden="true" />
-          <span>{isAlreadyInDaw ? 'Reiniciar' : 'DAW'}</span>
+          <span>{isAlreadyInDaw ? 'Recargar' : 'Abrir en consola'}</span>
         </button>
 
         {isInSetlist && onConfirmRemoveFromSetlist ? (
@@ -77,10 +77,10 @@ export const ConfirmSongActionModal: React.FC<ConfirmSongActionModalProps> = ({
               onConfirmRemoveFromSetlist(song.id);
               onClose();
             }}
-            className="lt-control lt-confirm-danger"
+            className="lt-control"
           >
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Quitar de la sesión</span>
+            <ListMinus size={14} aria-hidden="true" />
+            <span>Quitar del Setlist</span>
           </button>
         ) : (
           <button

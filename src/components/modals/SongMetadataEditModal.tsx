@@ -41,13 +41,15 @@ export const SongMetadataEditModal: React.FC<SongMetadataEditModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const safeBpm = Math.max(40, Math.min(260, Math.round(Number(bpm) || 120)));
+    const safeBeats = Math.max(2, Math.min(12, Math.round(Number(beatsPerBar) || 4)));
     onSave({
       ...song,
       title: title.trim(),
       artist: artist.trim() || 'Artista Desconocido',
-      bpm: Number(bpm) || 120,
+      bpm: safeBpm,
       keySignature: keySignature.trim() || 'C Major',
-      beatsPerBar: Number(beatsPerBar) || 4,
+      beatsPerBar: safeBeats,
       isTitleCustom: true,
       updatedAt: Date.now(),
     });

@@ -3,6 +3,7 @@ import { projectSaves } from '../storage/projectSaves';
 import { nativeAudioEngine } from '../audio/nativeAudioEngine';
 import { updateDesktopSongFolder } from '../storage/desktopLibrary';
 import { pickNativeFolder, scanNativeFolder } from '../utils/nativeDialog';
+import { matchScannedFilesToTracks } from '../utils/nativeImportPlan';
 import type { SongProject } from '../types/project';
 
 interface Deps {
@@ -26,21 +27,23 @@ export function useRelinkProject({ isDesktopApp, currentProjectRef, setProjects,
             showToast(`No se encontraron pistas de audio compatibles en "${folder}".`);
             return;
           }
+          // Emparejar cada archivo con una sola pista (por nombre de archivo y luego de pista) ANTES de cambiar
+          // la carpeta en disco: así no se pisa `folderPath` si el usuario eligió la carpeta equivocada.
+          const matches = matchScannedFilesToTracks(scanned.files, proj.tracks);
+          if (matches.length === 0) {
+            showToast(`Ningún archivo de "${folder}" coincide con las pistas de "${proj.title}".`);
+            return;
+          }
+          const matchedById = new Map(matches.map(({ file, track }) => [track.id, file]));
           await updateDesktopSongFolder(proj.id, folder);
           const updatedTracks = proj.tracks.map((t) => {
-            const match = scanned.files.find(
-              (f) =>
-                f.trackName.toLowerCase() === t.name.toLowerCase() ||
-                f.fileName.toLowerCase() === (t.fileName || '').toLowerCase()
-            );
-            if (match) {
-              return {
-                ...t,
-                filePath: match.filePath,
-                fileName: match.fileName,
-              };
-            }
-            return t;
+            const match = matchedById.get(t.id);
+            if (!match) return t;
+            return {
+              ...t,
+              filePath: match.filePath,
+              fileName: match.fileName,
+            };
           });
 
           const updatedProj: SongProject = {
@@ -52,16 +55,24 @@ export function useRelinkProject({ isDesktopApp, currentProjectRef, setProjects,
 
           setProjects((prev) => prev.map((p) => (p.id === proj.id ? updatedProj : p)));
           if (currentProjectRef.current?.id === proj.id) {
+            currentProjectRef.current = updatedProj;
             setCurrentProject(updatedProj);
           }
           await projectSaves.saveNow(updatedProj);
-          showToast(`Carpeta reubicada para "${proj.title}".`);
+          const missingCount = proj.tracks.length - matches.length;
+          showToast(
+            missingCount > 0
+              ? `Carpeta reubicada para "${proj.title}" (${matches.length}/${proj.tracks.length} pistas enlazadas).`
+              : `Carpeta reubicada para "${proj.title}" (${matches.length} pistas enlazadas).`
+          );
 
-          if (updatedProj.inSetlist) {
+          if (updatedProj.inSetlist || currentProjectRef.current?.id === proj.id) {
             nativeAudioEngine
               .generateNativeCacheForProject(updatedProj)
               .then((ok) => {
-                if (!ok) showToast(`No se pudo regenerar la caché de "${updatedProj.title}".`);
+                if (!ok && !nativeAudioEngine.getLastCacheError(updatedProj.id)) {
+                  showToast(`No se pudo regenerar la caché de "${updatedProj.title}".`);
+                }
               })
               .catch((err: any) => {
                 console.error('[Relink] Error regenerando caché:', err);

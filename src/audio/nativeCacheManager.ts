@@ -24,6 +24,15 @@ export interface CacheStatus {
   isReady: boolean;
   cachedCount: number;
   totalCount: number;
+  /** Tamaño real en bytes de la caché PCM de la canción en disco (si se conoce). */
+  sizeBytes?: number;
+}
+
+export interface CachedProjectInfo {
+  isReady: boolean;
+  cachedCount: number;
+  totalCount: number;
+  sizeBytes: number;
 }
 
 /**
@@ -57,6 +66,8 @@ export class NativeCacheManager {
   private readonly generatingCachePromises = new Map<string, Promise<boolean>>();
   /** Último estado conocido de la caché PCM nativa por proyecto (para pintar la interfaz de forma síncrona). */
   private readonly nativeReadyByProject = new Map<string, boolean>();
+  /** Detalle real de la caché en disco (cantidad de pistas listas y bytes) devuelto por el backend. */
+  private readonly nativeInfoByProject = new Map<string, CachedProjectInfo>();
   /** Último error real al generar caché por proyecto (visible en el aviso y en Diagnóstico). */
   private readonly lastErrorByProject = new Map<string, string>();
   /** Pistas de cada proyecto, para poder re-consultar el estado al terminar una importación. */
@@ -181,16 +192,30 @@ export class NativeCacheManager {
     return v === undefined ? null : v;
   }
 
+  /** Detalle real de la caché PCM en disco (`null` si aún no se consultó). */
+  public getNativeCacheInfo(projectId: string): CachedProjectInfo | null {
+    return this.nativeInfoByProject.get(projectId) ?? null;
+  }
+
   /** Último motivo real por el que falló la generación de caché de esta canción, o `null` si no hubo error. */
   public getLastCacheError(projectId: string): string | null {
     return this.lastErrorByProject.get(projectId) ?? null;
   }
 
   /** Guarda el estado y avisa a los suscriptores solo si cambió (evita redibujados en bucle). */
-  private setNativeReady(projectId: string, ready: boolean): void {
-    const prev = this.nativeReadyByProject.get(projectId);
+  private setNativeReady(projectId: string, ready: boolean, info?: CachedProjectInfo): void {
+    const prevReady = this.nativeReadyByProject.get(projectId);
+    const prevInfo = this.nativeInfoByProject.get(projectId);
     this.nativeReadyByProject.set(projectId, ready);
-    if (prev !== ready) this.notify();
+    if (info) this.nativeInfoByProject.set(projectId, info);
+    const infoChanged =
+      Boolean(info) &&
+      (!prevInfo ||
+        prevInfo.isReady !== info!.isReady ||
+        prevInfo.cachedCount !== info!.cachedCount ||
+        prevInfo.totalCount !== info!.totalCount ||
+        prevInfo.sizeBytes !== info!.sizeBytes);
+    if (prevReady !== ready || infoChanged) this.notify();
   }
 
   /** Re-consulta el estado de un proyecto cuyas pistas ya conocemos (p. ej. al terminar una importación). */
@@ -218,11 +243,22 @@ export class NativeCacheManager {
       trackIds,
     });
     const isReady = Boolean(res?.isReady);
-    this.setNativeReady(projectId, isReady);
+    const cachedCount = Number(res?.cachedTracksCount || 0);
+    const totalCount = Number(res?.totalTracksCount || trackIds.length);
+    const sizeBytes = Array.isArray(res?.tracks)
+      ? res.tracks.reduce((sum: number, t: any) => {
+          const frames = Number(t?.frameCount ?? t?.frame_count ?? 0);
+          const ch = Number(t?.channels ?? 2);
+          const bytesPerFrame = ch === 1 ? 2 : 4;
+          return sum + (Number.isFinite(frames) && frames > 0 ? frames * bytesPerFrame : 0);
+        }, 0)
+      : 0;
+    this.setNativeReady(projectId, isReady, { isReady, cachedCount, totalCount, sizeBytes });
     return {
       isReady,
-      cachedCount: res?.cachedTracksCount || 0,
-      totalCount: res?.totalTracksCount || trackIds.length,
+      cachedCount,
+      totalCount,
+      sizeBytes,
     };
   }
 

@@ -167,6 +167,11 @@ export class NativeAudioEngine {
     return this.cache.isNativeCacheReady(projectId);
   }
 
+  /** Detalle real (pistas listas y bytes en disco) de la caché PCM nativa (`null` si aún no se consultó). */
+  public getNativeCacheInfo(projectId: string) {
+    return this.cache.getNativeCacheInfo(projectId);
+  }
+
   /** Último error real al generar la caché de esta canción (visible en el aviso y Diagnóstico). */
   public getLastCacheError(projectId: string): string | null {
     return this.cache.getLastCacheError(projectId);
@@ -878,8 +883,16 @@ export class NativeAudioEngine {
   }
 
   public getProjectPcmEstimatedMB(song: SongProject): number {
-    const frames = song.tracks.reduce((sum, t) => sum + (t.pcm?.frames || 0), 0);
-    return Math.round((frames * 2) / (1024 * 1024));
+    const liveInfo = this.cache.getNativeCacheInfo(song.id);
+    if (liveInfo && liveInfo.sizeBytes > 0) {
+      return Math.max(1, Math.round(liveInfo.sizeBytes / (1024 * 1024)));
+    }
+    const bytes = song.tracks.reduce((sum, t) => {
+      const frames = t.pcm?.frames || 0;
+      const bytesPerFrame = t.pcm?.channels === 1 ? 2 : 4;
+      return sum + frames * bytesPerFrame;
+    }, 0);
+    return bytes > 0 ? Math.max(1, Math.round(bytes / (1024 * 1024))) : 0;
   }
 
   public setPriorityProjectIds(_ids: string[]): void {}

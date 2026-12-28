@@ -30,7 +30,7 @@ const SORT_LABELS: Record<SortKey, string> = {
 };
 
 function songDurationSec(song: SongProject): number {
-  return song.durationSec || ((song.totalBars || 24) * 4 * 60) / (song.bpm || 120);
+  return song.durationSec || ((song.totalBars || 24) * (song.beatsPerBar || 4) * 60) / (song.bpm || 120);
 }
 
 /** Explorador de canciones superpuesto: buscar en la biblioteca y añadir al setlist. */
