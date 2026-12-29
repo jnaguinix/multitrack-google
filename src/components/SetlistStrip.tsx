@@ -57,29 +57,51 @@ const BARS = 22;
 
 function songDuration(song: SongProject): number {
   if (isPadOnlySong(song)) return 0;
-  return song.durationSec || ((song.totalBars || 24) * 4 * 60) / (song.bpm || 120);
+  return song.durationSec || ((song.totalBars || 24) * (song.beatsPerBar || 4) * 60) / (song.bpm || 120);
 }
 
-/** Miniatura de la forma de onda de una ficha (solo cambia si cambian las pistas). */
+/** Miniatura de la forma de onda continua y orgánica de una ficha (reacciona a mute, solo, Int. y volumen). */
 const TileWave: React.FC<{ song: SongProject; active: boolean }> = ({ song, active }) => {
-  const bars = useMemo(() => {
+  const mixKey = song.tracks
+    .map(
+      (t) =>
+        `${t.id}:${t.muted ? 1 : 0}:${t.soloed ? 1 : 0}:${t.monitorOnly ? 1 : 0}:${(t.gain ?? 1).toFixed(2)}:${t.peaks?.length ?? 0}`
+    )
+    .join(',');
+  const points = useMemo(() => {
     const peaks = getSongWaveformPeaks(song, songDuration(song));
-    if (peaks.length === 0) return Array.from({ length: BARS }, () => 0.12);
-    return Array.from({ length: BARS }, (_, i) => {
-      const a = Math.floor((i * peaks.length) / BARS);
-      const b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / BARS));
-      let max = 0;
-      for (let k = a; k < b; k++) max = Math.max(max, peaks[k]);
-      return Math.max(0.08, Math.min(1, max));
+    const pointsCount = Math.max(48, BARS * 2);
+    const samples =
+      peaks.length === 0
+        ? Array.from({ length: pointsCount }, () => 0.08)
+        : Array.from({ length: pointsCount }, (_, i) => {
+            const a = Math.floor((i * peaks.length) / pointsCount);
+            const b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / pointsCount));
+            let max = 0;
+            for (let k = a; k < b; k++) max = Math.max(max, peaks[k] ?? 0);
+            return Math.max(0.05, Math.min(1, max));
+          });
+    const upper = samples.map((h, i) => {
+      const x = (i / Math.max(1, samples.length - 1)) * 100;
+      const y = 50 - h * 46;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
-    // Las pistas (y su silencio o solo) cambian la forma; el resto no.
+    const lower = samples
+      .map((h, i) => {
+        const x = (i / Math.max(1, samples.length - 1)) * 100;
+        const y = 50 + h * 46;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .reverse();
+    return `${upper.join(' ')} ${lower.join(' ')}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [song.id, song.tracks.length, song.durationSec]);
+  }, [song.id, song.durationSec, mixKey]);
+
   return (
     <div className="lt-tile-wave" data-active={active || undefined} aria-hidden="true">
-      {bars.map((h, i) => (
-        <i key={i} style={{ height: `${Math.round(h * 100)}%` }} />
-      ))}
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full block">
+        <polygon points={points} fill="currentColor" />
+      </svg>
     </div>
   );
 };

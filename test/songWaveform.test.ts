@@ -1,5 +1,6 @@
-// Pruebas del dibujo de la onda del mapa de la canción, compartido por el Setlist y En vivo.
-import { drawSectionWaveBars } from '../src/utils/songWaveform';
+// Pruebas de la onda continua y orgánica (cálculo con referencia fija y dibujo coloreado por sección).
+import { drawSectionWaveBars, getSongWaveformPeaks } from '../src/utils/songWaveform';
+import type { SongProject } from '../src/types/project';
 
 function assert(condition: boolean, msg: string) {
   if (!condition) {
@@ -8,39 +9,51 @@ function assert(condition: boolean, msg: string) {
   }
 }
 
-interface Bar {
+interface FillRecord {
   color: string;
-  x: number;
-  from: number;
-  to: number;
+  clippedRect: { x: number; y: number; w: number; h: number } | null;
+  points: Array<{ x: number; y: number }>;
 }
 
-/** Contexto falso que anota cada barra dibujada (color, posición y extremos). */
+/** Contexto falso que anota cada polígono relleno y su región de recorte (`clip`). */
 function fakeContext() {
-  const bars: Bar[] = [];
-  let pending: Partial<Bar> = {};
+  const fills: FillRecord[] = [];
+  let currentPath: Array<{ x: number; y: number }> = [];
+  let lastRect: { x: number; y: number; w: number; h: number } | null = null;
+  const clipStack: Array<{ x: number; y: number; w: number; h: number } | null> = [];
+  let activeClip: { x: number; y: number; w: number; h: number } | null = null;
+
   const ctx = {
-    strokeStyle: '',
-    lineWidth: 0,
-    lineCap: '',
+    fillStyle: '',
     globalAlpha: 0,
-    save() {},
-    restore() {},
+    save() {
+      clipStack.push(activeClip);
+    },
+    restore() {
+      activeClip = clipStack.pop() ?? null;
+    },
     beginPath() {
-      pending = {};
+      currentPath = [];
+      lastRect = null;
     },
     moveTo(x: number, y: number) {
-      pending.x = x;
-      pending.from = y;
+      currentPath.push({ x, y });
     },
-    lineTo(_x: number, y: number) {
-      pending.to = y;
+    lineTo(x: number, y: number) {
+      currentPath.push({ x, y });
     },
-    stroke() {
-      bars.push({ color: ctx.strokeStyle, x: pending.x as number, from: pending.from as number, to: pending.to as number });
+    closePath() {},
+    rect(x: number, y: number, w: number, h: number) {
+      lastRect = { x, y, w, h };
+    },
+    clip() {
+      activeClip = lastRect;
+    },
+    fill() {
+      fills.push({ color: ctx.fillStyle, clippedRect: activeClip, points: currentPath.slice() });
     },
   };
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, bars, raw: ctx };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, fills };
 }
 
 const sections = [
@@ -48,44 +61,58 @@ const sections = [
   { startTimeSec: 5, endTimeSec: 10, color: '#0000ff' },
 ];
 
-// ---- Cada barra, del color de su sección
+// ---- 1. Polígono continuo simétrico relleno, coloreado por sección con `clip` sin costuras
 {
-  const { ctx, bars } = fakeContext();
-  drawSectionWaveBars(ctx, { width: 32, height: 100, peaks: Array(8).fill(0.5), sections, totalDurationSec: 10, top: 10, bottom: 90 });
-  assert(bars.length === 8, `una barra por cada 4 px (8): ${bars.length}`);
-  assert(bars.slice(0, 4).every((b) => b.color === '#ff0000'), 'la primera mitad, del color de la primera sección');
-  assert(bars.slice(4).every((b) => b.color === '#0000ff'), 'la segunda mitad, del color de la segunda');
-  assert(bars.every((b) => b.from < 50 && b.to > 50), 'simétricas sobre el eje central (50)');
+  const { ctx, fills } = fakeContext();
+  drawSectionWaveBars(ctx, { width: 30, height: 100, peaks: Array(10).fill(0.5), sections, totalDurationSec: 10, top: 10, bottom: 90 });
+  assert(fills.length === 3, `1 relleno base + 2 secciones con clip: ${fills.length}`);
+  assert(fills[0].clippedRect === null && fills[0].color === '#F5F5F3', 'primera pasada con color de respaldo');
+  assert(fills[1].color === '#ff0000' && fills[1].clippedRect?.x === 0 && fills[1].clippedRect?.w === 15, 'primera mitad recortada en rojo');
+  assert(fills[2].color === '#0000ff' && fills[2].clippedRect?.x === 15 && fills[2].clippedRect?.w === 15, 'segunda mitad recortada en azul');
+  const pts = fills[0].points;
+  assert(pts.length === 20, `10 puntos arriba + 10 puntos abajo = 20 vértices (${pts.length})`);
+  // Simetría alrededor del eje central (50).
+  assert(pts.slice(0, 10).every((p) => p.y < 50) && pts.slice(10).every((p) => p.y > 50), 'silueta simétrica sobre el eje central');
 }
 
-// ---- Normalizada al pico más alto: ocupa toda la franja aunque la mezcla sea baja
+// ---- 2. Escala fija por defecto (NO re-normaliza cuando baja el volumen)
 {
-  const { ctx, bars } = fakeContext();
-  drawSectionWaveBars(ctx, { width: 16, height: 100, peaks: [0.05, 0.1, 0.2, 0.025], sections, totalDurationSec: 10, top: 10, bottom: 90 });
-  const tallest = bars[2];
-  assert(Math.abs(tallest.from - 10) < 1e-9 && Math.abs(tallest.to - 90) < 1e-9, `el pico más alto llena la franja: ${tallest.from}–${tallest.to}`);
-  const heights = bars.map((b) => b.to - b.from);
-  assert(heights[2] > heights[1] && heights[1] > heights[0] && heights[0] > heights[3], 'y las demás, proporcionales (más bajas)');
+  const { ctx, fills } = fakeContext();
+  drawSectionWaveBars(ctx, { width: 12, height: 100, peaks: [0.25, 0.25, 0.25, 0.25], sections: [], totalDurationSec: 10, top: 10, bottom: 90 });
+  const topY = fills[0].points[0].y;
+  const bottomY = fills[0].points[fills[0].points.length - 1].y;
+  // Con halfMax = 40 y pico = 0.25, debe medir 10 px por lado (y = 40..60), NO 10..90.
+  assert(Math.abs(topY - 40) < 1e-6 && Math.abs(bottomY - 60) < 1e-6, `debe respetar amplitud real 0.25 (40..60), obtuve ${topY}..${bottomY}`);
 }
 
-// ---- Una barra en silencio sigue viéndose (mínimo 1,5 px a cada lado)
+// ---- 3. En silencio queda un hilo fino continuo (1,2 px por lado)
 {
-  const { ctx, bars } = fakeContext();
-  drawSectionWaveBars(ctx, { width: 8, height: 100, peaks: [0, 1], sections, totalDurationSec: 10, top: 10, bottom: 90 });
-  assert(Math.abs(bars[0].to - bars[0].from - 3) < 1e-9, 'el silencio deja una marca de 3 px');
+  const { ctx, fills } = fakeContext();
+  drawSectionWaveBars(ctx, { width: 12, height: 100, peaks: [0, 0, 0, 0], sections: [], totalDurationSec: 10, top: 10, bottom: 90 });
+  const topY = fills[0].points[0].y;
+  const bottomY = fills[0].points[fills[0].points.length - 1].y;
+  assert(Math.abs(bottomY - topY - 2.4) < 1e-6, `el silencio deja un hilo continuo de 2,4 px (${bottomY - topY})`);
 }
 
-// ---- Fuera de toda sección o sin color: el color de respaldo
+// ---- 4. `preserveScale: false` normaliza al pico más alto si se pide explícitamente
 {
-  const { ctx, bars } = fakeContext();
-  drawSectionWaveBars(ctx, { width: 16, height: 100, peaks: [1, 1, 1, 1], sections: [{ startTimeSec: 0, endTimeSec: 5 }], totalDurationSec: 10, top: 0, bottom: 100 });
-  assert(bars.every((b) => b.color === '#F5F5F3'), 'sin color de sección ni de respaldo: el claro de siempre');
-  const other = fakeContext();
-  drawSectionWaveBars(other.ctx, { width: 16, height: 100, peaks: [1, 1, 1, 1], sections: [], totalDurationSec: 10, top: 0, bottom: 100, fallbackColor: '#123456' });
-  assert(other.bars.every((b) => b.color === '#123456'), 'el de respaldo que se indique');
+  const { ctx, fills } = fakeContext();
+  drawSectionWaveBars(ctx, {
+    width: 12,
+    height: 100,
+    peaks: [0.1, 0.2, 0.4, 0.2],
+    sections: [],
+    totalDurationSec: 10,
+    top: 10,
+    bottom: 90,
+    preserveScale: false,
+  });
+  const minY = Math.min(...fills[0].points.map((p) => p.y));
+  const maxY = Math.max(...fills[0].points.map((p) => p.y));
+  assert(Math.abs(minY - 10) < 1e-6 && Math.abs(maxY - 90) < 1e-6, `con preserveScale=false llena 10..90 (${minY}..${maxY})`);
 }
 
-// ---- Casos límite: no dibuja ni falla
+// ---- 5. Casos límite: no dibuja ni falla
 {
   for (const o of [
     { width: 0, height: 100, peaks: [1], totalDurationSec: 10 },
@@ -93,14 +120,37 @@ const sections = [
     { width: 100, height: 100, peaks: [], totalDurationSec: 10 },
     { width: 100, height: 100, peaks: [1], totalDurationSec: 0 },
   ]) {
-    const { ctx, bars } = fakeContext();
+    const { ctx, fills } = fakeContext();
     drawSectionWaveBars(ctx, { ...o, sections, top: 0, bottom: 100 });
-    assert(bars.length === 0, `sin tamaño, picos o duración no se dibuja nada: ${JSON.stringify(o)}`);
+    assert(fills.length === 0, `sin tamaño, picos o duración no se dibuja nada: ${JSON.stringify(o)}`);
   }
-  // Mucho más picos que ancho: se agrupan sin pasar de una barra por cada 4 px.
-  const { ctx, bars } = fakeContext();
-  drawSectionWaveBars(ctx, { width: 40, height: 100, peaks: Array(320).fill(0.4), sections, totalDurationSec: 10, top: 0, bottom: 100 });
-  assert(bars.length === 10, `320 picos en 40 px: 10 barras (${bars.length})`);
+}
+
+// ---- 6. `getSongWaveformPeaks`: referencia fija (mutear/bajar nunca «ancha» las demás pistas; silencio total = 0)
+{
+  const makeSong = (overrides: Array<{ gain?: number; muted?: boolean; soloed?: boolean; monitorOnly?: boolean; role?: string; name?: string }>) =>
+    ({
+      id: 'w1',
+      title: 'Onda',
+      durationSec: 10,
+      tracks: [
+        { id: 't1', name: 'Batería', role: 'drums', bus: 'main', gain: 1, pan: 0, muted: false, soloed: false, peaks: Array(20).fill(0.8), durationSec: 10, ...overrides[0] },
+        { id: 't2', name: 'Pad', role: 'synth', bus: 'main', gain: 1, pan: 0, muted: false, soloed: false, peaks: Array(20).fill(0.4), durationSec: 10, ...overrides[1] },
+        { id: 'c1', name: 'Click', role: 'custom', bus: 'cue-click', gain: 1, pan: 0, muted: false, soloed: false, peaks: Array(20).fill(1.0), durationSec: 10, ...overrides[2] },
+      ],
+    }) as unknown as SongProject;
+
+  const full = getSongWaveformPeaks(makeSong([{}, {}, {}]), 10);
+  const drumsMuted = getSongWaveformPeaks(makeSong([{ muted: true }, {}, {}]), 10);
+  const padOnlyInt = getSongWaveformPeaks(makeSong([{ muted: true }, { monitorOnly: true }, {}]), 10);
+  const halfVol = getSongWaveformPeaks(makeSong([{ gain: 0.5 }, { gain: 0.5 }, {}]), 10);
+  const allMuted = getSongWaveformPeaks(makeSong([{ muted: true }, { muted: true }, {}]), 10);
+
+  assert(Math.abs(full[5] - 1.0) < 1e-6, `todas activas en 0 dB llenan 1.0 (${full[5]})`);
+  assert(drumsMuted[5] < full[5] * 0.55, `al mutear Batería la onda baja de verdad (${drumsMuted[5]} vs ${full[5]})`);
+  assert(Math.abs(halfVol[5] - 0.5) < 1e-6, `bajar todas a mitad deja la onda en 0.5 exacto (${halfVol[5]})`);
+  assert(allMuted[5] === 0, `mutear toda la música deja silencio real 0 (no vuelve a mostrar todo): ${allMuted[5]}`);
+  assert(padOnlyInt[5] === 0, `enviar la única pista viva a Int. la saca de la onda de sala: ${padOnlyInt[5]}`);
 }
 
 console.log('songWaveform: OK');

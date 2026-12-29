@@ -25,9 +25,13 @@ export const SongMapStrip: React.FC<Props> = ({ project, transport, onSeekSecond
     return Math.max(1, transport.totalDurationSec || project.durationSec || project.totalBars * secPerBar);
   }, [project.bpm, project.beatsPerBar, project.durationSec, project.totalBars, transport.totalDurationSec]);
 
-  // Evita recalcular 380×N picos y redibujar el canvas en cada píxel al arrastrar un fader (eliminaba fluidez en Mezcla).
+  // Incluye volumen (`gain`), `mute`, `solo` e `Int.` para que la onda de Mezcla coincida siempre con Setlist
+  // y En vivo. El cálculo es ~0,05 ms y el dibujo se agrupa con `requestAnimationFrame` para arrastrar fluido.
   const waveKey = `${project.id}|${totalDurationSec}|${project.tracks
-    .map((t) => `${t.id}:${t.muted ? 1 : 0}:${t.soloed ? 1 : 0}:${t.peaks?.length ?? 0}`)
+    .map(
+      (t) =>
+        `${t.id}:${t.muted ? 1 : 0}:${t.soloed ? 1 : 0}:${t.monitorOnly ? 1 : 0}:${(t.gain ?? 1).toFixed(2)}:${t.peaks?.length ?? 0}`
+    )
     .join(',')}`;
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -48,7 +52,9 @@ export const SongMapStrip: React.FC<Props> = ({ project, transport, onSeekSecond
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    let rafId = 0;
     const draw = () => {
+      rafId = 0;
       const { clientWidth: width, clientHeight: height } = canvas;
       if (!width || !height) return;
       const dpr = window.devicePixelRatio || 1;
@@ -72,10 +78,16 @@ export const SongMapStrip: React.FC<Props> = ({ project, transport, onSeekSecond
       drawSectionWaveBars(ctx, { width, height, peaks, sections, totalDurationSec, top: 30, bottom: height - 6 });
       ctx.globalAlpha = 1;
     };
-    draw();
-    const observer = new ResizeObserver(draw);
+    const scheduleDraw = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(draw);
+    };
+    scheduleDraw();
+    const observer = new ResizeObserver(scheduleDraw);
     observer.observe(canvas);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [peaks, sections, totalDurationSec, transport.activeSectionId, transport.queuedSectionId]);
 
   const handleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {

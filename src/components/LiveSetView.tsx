@@ -102,7 +102,7 @@ const LiveWaveform = React.memo(function LiveWaveform({ project, duration }: { p
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const peaks = useMemo(() => getSongWaveformPeaks(project, duration), [project, duration]);
   const sections = useMemo(() => [...project.sections].sort((a, b) => a.startTimeSec - b.startTimeSec), [project.sections]);
-  const hasPeaks = peaks.some((peak) => peak > 0);
+  const hasWave = peaks.length > 0;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -125,9 +125,9 @@ const LiveWaveform = React.memo(function LiveWaveform({ project, duration }: { p
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [peaks, sections, duration, hasPeaks]);
+  }, [peaks, sections, duration, hasWave]);
 
-  return hasPeaks ? <canvas ref={canvasRef} className="lt-live-waveform" aria-hidden="true" /> : null;
+  return hasWave ? <canvas ref={canvasRef} className="lt-live-waveform" aria-hidden="true" /> : null;
 });
 
 export const LiveSetView: React.FC<LiveSetViewProps> = ({
