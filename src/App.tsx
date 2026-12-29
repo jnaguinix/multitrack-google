@@ -39,7 +39,7 @@ import { SetlistTransitionMode, SongProject, TransportState } from './types/proj
 import { SHOW_ARRANGER_VIEW, TopBar, WorkspaceView } from './components/TopBar';
 import { TransportDeck } from './components/TransportDeck';
 import { OutputsMonitorView } from './components/OutputsMonitorView';
-import { SetlistPageView } from './components/SetlistPageView';
+import { SetlistHeaderActions, SetlistPageView } from './components/SetlistPageView';
 import { LiveSetView } from './components/LiveSetView';
 import { TimelineArranger } from './components/TimelineArranger';
 import { MixerHeaderActions, MultitrackMixer } from './components/MultitrackMixer';
@@ -184,8 +184,10 @@ export default function App() {
   const setlistQueue = useMemo(() => {
     return projects
       .filter((p) => p.inSetlist)
-      .sort((a, b) => (a.setlistOrder ?? 999) - (b.setlistOrder ?? 999));
+      .sort((a, b) => (a.setlistOrder ?? Number.MAX_SAFE_INTEGER) - (b.setlistOrder ?? Number.MAX_SAFE_INTEGER));
   }, [projects]);
+  const [isEditingSetlist, setIsEditingSetlist] = useState(false);
+  const [isClearSetlistConfirmOpen, setIsClearSetlistConfirmOpen] = useState(false);
 
   const { activateProject, activationCountRef, isActivatingProject, handleNextSetlistSong, handlePrevSetlistSong } =
     useProjectActivation({
@@ -589,6 +591,16 @@ export default function App() {
                 onEditTracks={() => setIsEditTracksOpen(true)}
                 onResetMixer={mixerHandlers.onResetMixer}
               />
+            ) : activeView === 'setlist' ? (
+              <SetlistHeaderActions
+                hasSongs={setlistQueue.length > 0}
+                isEditing={isEditingSetlist}
+                onToggleEdit={() => setIsEditingSetlist((v) => !v)}
+                onRequestClear={() => setIsClearSetlistConfirmOpen(true)}
+                outputLevelSettings={outputLevelSettings}
+                onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
+                onStartLive={handleStartLive}
+              />
             ) : undefined
           }
         />
@@ -621,6 +633,10 @@ export default function App() {
               onAddSectionTemplate={handleAddSectionTemplate}
               outputLevelSettings={outputLevelSettings}
               onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
+              isEditingStrip={isEditingSetlist}
+              onToggleEditStrip={() => setIsEditingSetlist((v) => !v)}
+              showClearConfirm={isClearSetlistConfirmOpen}
+              onSetShowClearConfirm={setIsClearSetlistConfirmOpen}
               onStartLive={handleStartLive}
               onPlayPause={handlePlayPause}
               onStop={handleStop}

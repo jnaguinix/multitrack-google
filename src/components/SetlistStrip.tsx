@@ -182,11 +182,16 @@ export const SetlistStrip: React.FC<SetlistStripProps> = ({
                 e.dataTransfer.setData('application/x-omnitracks-setlist-index', String(idx));
                 e.dataTransfer.setData('application/x-omnitracks-song-id', song.id);
               }}
+              onDragEnd={() => setDragOverIdx(null)}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragOverIdx(idx);
               }}
-              onDragLeave={() => setDragOverIdx(null)}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDragOverIdx(null);
+                }
+              }}
               onDrop={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

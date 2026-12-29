@@ -66,58 +66,70 @@ export function useSetlist({
     };
 
     const doAdd = () => {
+      const latestSong = projectsRef.current.find((x) => x.id === projectId);
+      if (!latestSong) return;
+      if (latestSong.inSetlist) {
+        showToast(`"${latestSong.title}" ya está en el Setlist`);
+        return;
+      }
+
       // In desktop, ensure native PCM cache is generated for this song
       if (isDesktopApp) {
-        if (nativeAudioEngine.isProjectImporting(song.id)) {
-          showToast(`"${song.title}": la caché ya se está generando (${nativeAudioEngine.formatImportProgress(song.id) ?? '...'}).`);
+        if (nativeAudioEngine.isProjectImporting(latestSong.id)) {
+          showToast(`"${latestSong.title}": la caché ya se está generando (${nativeAudioEngine.formatImportProgress(latestSong.id) ?? '...'}).`);
         } else {
           nativeAudioEngine
-            .checkProjectCacheStatus(song)
+            .checkProjectCacheStatus(latestSong)
             .then(async (status) => {
               if (status.isReady) return;
-              if (song.tracks.length === 0) return;
-              showToast(`Generando caché para "${song.title}"...`);
-              const ok = await nativeAudioEngine.generateNativeCacheForProject(song);
+              if (latestSong.tracks.length === 0) return;
+              if (!projectsRef.current.find((x) => x.id === latestSong.id)?.inSetlist) return;
+              showToast(`Generando caché para "${latestSong.title}"...`);
+              const ok = await nativeAudioEngine.generateNativeCacheForProject(latestSong);
+              const stillInSetlist = Boolean(projectsRef.current.find((x) => x.id === latestSong.id)?.inSetlist);
               if (ok) {
-                if (currentProjectRef.current?.id === song.id) setMissingNativeCache(false);
-                showToast(`"${song.title}": lista para sonar.`);
-                refreshPeaks();
-              } else {
-                showToast(`No se pudo generar la caché de "${song.title}". Revisa que los archivos originales existan.`);
+                if (currentProjectRef.current?.id === latestSong.id) setMissingNativeCache(false);
+                if (stillInSetlist) {
+                  showToast(`"${latestSong.title}": lista para sonar.`);
+                  refreshPeaks();
+                }
+              } else if (stillInSetlist) {
+                showToast(`No se pudo generar la caché de "${latestSong.title}". Revisa que los archivos originales existan.`);
               }
             })
             .catch((err: any) => {
               console.error('[Cache] Error generando caché al añadir al setlist:', err);
-              showToast(`Error al generar la caché de "${song.title}": ${err?.message || err}`);
+              showToast(`Error al generar la caché de "${latestSong.title}": ${err?.message || err}`);
             });
         }
       }
 
-      setProjects((prev) => {
-        const maxOrder = prev.reduce(
-          (max, item) =>
-            item.inSetlist ? Math.max(max, item.setlistOrder ?? 0) : max,
-          -1
-        );
-        return prev.map((p) => {
-          if (p.id !== projectId) return p;
-          const updated: SongProject = {
-            ...p,
-            inSetlist: true,
-            setlistOrder: maxOrder + 1,
-          };
-          void projectSaves.saveNow(updated);
-          if (currentProject?.id === projectId) {
-            setCurrentProject(updated);
-          }
-          showToast(`"${p.title}" añadida al Setlist`);
-          return updated;
+      const prev = projectsRef.current;
+      const maxOrder = prev.reduce(
+        (max, item) => (item.inSetlist ? Math.max(max, item.setlistOrder ?? 0) : max),
+        -1
+      );
+      const updatedSong: SongProject = {
+        ...latestSong,
+        inSetlist: true,
+        setlistOrder: maxOrder + 1,
+      };
+      const nextList = prev.map((p) => (p.id === projectId ? updatedSong : p));
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      void projectSaves.saveNow(updatedSong);
+      if (currentProjectRef.current?.id === projectId) {
+        setCurrentProject({
+          ...currentProjectRef.current,
+          inSetlist: true,
+          setlistOrder: updatedSong.setlistOrder,
         });
-      });
+      }
+      showToast(`"${updatedSong.title}" añadida al Setlist`);
 
       // La biblioteca solo trae los picos de las canciones que ya estaban en el setlist: la ficha de esta necesita
       // los suyos para dibujar su mini onda sin tener que abrirla.
-      if (isDesktopApp && songLacksPeaks(song)) refreshPeaks();
+      if (isDesktopApp && songLacksPeaks(latestSong)) refreshPeaks();
     };
 
     if (isDesktopApp && song.folderPath) {
@@ -160,42 +172,58 @@ export function useSetlist({
   const handleRemoveFromSetlist = (projectId: string) => {
     const song = projectsRef.current.find((x) => x.id === projectId);
     const padOnly = isPadOnlySong(song);
+    const wasMounted = currentProjectRef.current?.id === projectId;
 
     // 1. If currently playing this song, stop playback first
-    if (currentProjectRef.current?.id === projectId && transport.isPlaying) {
+    if (wasMounted && transport.isPlaying) {
       audioEngine.stop();
     }
 
-    // 2. Clear native cache and RAM cache (pad-only songs have no disk cache)
-    if (!padOnly) {
-      audioEngine.evictSongFromRamCache(projectId);
-      if (isDesktopApp) {
-        deleteProjectNativeCache(projectId).catch((err: any) => {
-          console.warn('[Cache] Error eliminando caché al quitar del setlist:', err);
-        });
+    // 2. Canciones sin secuencia viven solo en el Setlist (se eliminan en memoria y disco);
+    // las canciones normales siguen en la Biblioteca y se compacta `setlistOrder` igual que en Rust.
+    const prev = projectsRef.current;
+    const remainingOrdered = prev
+      .filter((p) => p.inSetlist && p.id !== projectId)
+      .sort((a, b) => (a.setlistOrder ?? Number.MAX_SAFE_INTEGER) - (b.setlistOrder ?? Number.MAX_SAFE_INTEGER));
+    const orderMap = new Map<string, number>();
+    remainingOrdered.forEach((item, idx) => orderMap.set(item.id, idx));
+
+    const updatedNormalSongs: SongProject[] = [];
+    const nextList = prev.flatMap((p) => {
+      if (p.id === projectId) {
+        if (padOnly) return [];
+        const updated: SongProject = { ...p, inSetlist: false, setlistOrder: undefined };
+        updatedNormalSongs.push(updated);
+        return [updated];
+      }
+      const nextOrder = orderMap.get(p.id);
+      if (nextOrder !== undefined && p.setlistOrder !== nextOrder) {
+        const updated: SongProject = { ...p, setlistOrder: nextOrder };
+        updatedNormalSongs.push(updated);
+        return [updated];
+      }
+      return [p];
+    });
+
+    if (padOnly) {
+      void projectSaves.cancel(projectId);
+    }
+
+    // Actualizamos `projectsRef` sincrónicamente ANTES de tocar `currentProject` para que
+    // `useAlwaysMountedSong` nunca vea una lista vieja ni remonte una canción eliminada.
+    projectsRef.current = nextList;
+    setProjects(nextList);
+
+    if (!isDesktopApp) {
+      for (const updated of updatedNormalSongs) {
+        void projectSaves.saveNow(updated);
       }
     }
 
-    // 3. Canciones sin secuencia viven solo en el Setlist (se eliminan también en memoria y en disco);
-    // las canciones normales siguen intactas en la Biblioteca.
-    if (padOnly) {
-      void projectSaves.cancel(projectId);
-      const nextList = projectsRef.current.filter((p) => p.id !== projectId);
-      projectsRef.current = nextList;
-      setProjects(nextList);
-      if (isDesktopApp) {
+    if (isDesktopApp) {
+      if (padOnly) {
         removeSongFromDesktopSetlist(projectId).catch(warnSetlistNotSaved('quitar la canción sin secuencia del setlist'));
-      }
-    } else {
-      setProjects((prev) =>
-        prev.map((p) => {
-          if (p.id !== projectId) return p;
-          const updated: SongProject = { ...p, inSetlist: false, setlistOrder: undefined };
-          if (!isDesktopApp) void projectSaves.saveNow(updated);
-          return updated;
-        })
-      );
-      if (isDesktopApp) {
+      } else {
         // Antes se guarda lo pendiente de esa canción (un fader movido hace un instante): un guardado diferido que llegara
         // después la volvería a marcar como parte del setlist.
         projectSaves
@@ -205,12 +233,26 @@ export function useSetlist({
       }
     }
 
-    if (currentProjectRef.current?.id === projectId) {
-      const remaining = setlistQueue.filter((s) => s.id !== projectId);
-      if (remaining.length > 0) {
-        handleLoadProjectImmediately(remaining[0].id, false);
+    if (wasMounted) {
+      if (remainingOrdered.length > 0) {
+        void handleLoadProjectImmediately(remainingOrdered[0].id, false);
       } else {
         setCurrentProject(null);
+      }
+    } else if (currentProjectRef.current) {
+      const mountedOrder = orderMap.get(currentProjectRef.current.id);
+      if (mountedOrder !== undefined && currentProjectRef.current.setlistOrder !== mountedOrder) {
+        setCurrentProject({ ...currentProjectRef.current, setlistOrder: mountedOrder });
+      }
+    }
+
+    // 3. Limpiar caché en RAM/disco (después de detener y comenzar a desmontar la canción)
+    if (!padOnly) {
+      audioEngine.evictSongFromRamCache(projectId);
+      if (isDesktopApp && !nativeAudioEngine.isProjectImporting(projectId)) {
+        deleteProjectNativeCache(projectId).catch((err: any) => {
+          console.warn('[Cache] Error eliminando caché al quitar del setlist:', err);
+        });
       }
     }
 
@@ -232,32 +274,42 @@ export function useSetlist({
     const queue = [...setlistQueue];
     if (queue.length === 0) return;
 
-    // 2. Evict RAM cache and PCM cache for normal setlist songs on desktop; cancel saves for padOnly songs
+    // 2. Separar canciones normales y cancelar guardados pendientes de las `padOnly`
     const normalQueue = queue.filter((song) => !isPadOnlySong(song));
     for (const song of queue) {
       if (isPadOnlySong(song)) {
         void projectSaves.cancel(song.id);
-      } else {
-        audioEngine.evictSongFromRamCache(song.id);
-        if (isDesktopApp) {
-          deleteProjectNativeCache(song.id).catch(logAsyncError('borrar la caché nativa de la canción'));
-        }
       }
     }
 
     // 3. Quitar canciones sin secuencia de la lista y desmarcar las normales (siguen en la biblioteca)
     const idSet = new Set(queue.map((s) => s.id));
-    setProjects((prev) =>
-      prev.flatMap((p) => {
-        if (!idSet.has(p.id)) return [p];
-        if (isPadOnlySong(p)) return [];
-        const updated: SongProject = { ...p, inSetlist: false, setlistOrder: undefined };
-        if (!isDesktopApp) void projectSaves.saveNow(updated);
-        return [updated];
-      })
-    );
+    const clearedNormalSongs: SongProject[] = [];
+    const nextList = projectsRef.current.flatMap((p) => {
+      if (!idSet.has(p.id)) return [p];
+      if (isPadOnlySong(p)) return [];
+      const updated: SongProject = { ...p, inSetlist: false, setlistOrder: undefined };
+      clearedNormalSongs.push(updated);
+      return [updated];
+    });
+    // Actualizamos `projectsRef` antes de limpiar `currentProject` para que `useAlwaysMountedSong` no remonte una `padOnly`.
+    projectsRef.current = nextList;
+    setProjects(nextList);
+    if (!isDesktopApp) {
+      for (const updated of clearedNormalSongs) {
+        void projectSaves.saveNow(updated);
+      }
+    }
 
     setCurrentProject(null);
+
+    // 4. Liberar caché en RAM y disco (omitir si la pista se está decodificando justo ahora)
+    for (const song of normalQueue) {
+      audioEngine.evictSongFromRamCache(song.id);
+      if (isDesktopApp && !nativeAudioEngine.isProjectImporting(song.id)) {
+        deleteProjectNativeCache(song.id).catch(logAsyncError('borrar la caché nativa de la canción'));
+      }
+    }
 
     // 4. En escritorio, Rust vacía el setlist en la biblioteca del disco (y borra las padOnly).
     if (isDesktopApp) {
@@ -277,6 +329,9 @@ export function useSetlist({
 
   const handleReorderSetlist = (fromIndex: number, toIndex: number) => {
     const queue = [...setlistQueue];
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= queue.length || toIndex >= queue.length) {
+      return;
+    }
     const [moved] = queue.splice(fromIndex, 1);
     if (!moved) return;
     queue.splice(toIndex, 0, moved);
@@ -284,14 +339,21 @@ export function useSetlist({
     const orderMap = new Map<string, number>();
     queue.forEach((item, idx) => orderMap.set(item.id, idx));
 
-    setProjects((prev) =>
-      prev.map((p) => {
-        if (!orderMap.has(p.id)) return p;
-        const updated = { ...p, setlistOrder: orderMap.get(p.id)! };
-        if (!isDesktopApp) void projectSaves.saveNow(updated);
-        return updated;
-      })
-    );
+    const updatedSongs: SongProject[] = [];
+    const nextList = projectsRef.current.map((p) => {
+      const nextOrder = orderMap.get(p.id);
+      if (nextOrder === undefined) return p;
+      const updated = { ...p, setlistOrder: nextOrder };
+      updatedSongs.push(updated);
+      return updated;
+    });
+    projectsRef.current = nextList;
+    setProjects(nextList);
+    if (!isDesktopApp) {
+      for (const updated of updatedSongs) {
+        void projectSaves.saveNow(updated);
+      }
+    }
     // La canción montada tiene su propia copia (`currentProject`): si conserva el número de orden viejo, el siguiente
     // cambio de mezcla la guardaría con él y desordenaría el setlist.
     const mounted = currentProjectRef.current;

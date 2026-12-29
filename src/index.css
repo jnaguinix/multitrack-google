@@ -1520,6 +1520,8 @@
   padding: 6px clamp(14px, 2vw, 26px) 8px;
 }
 .lt-plan-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; }
+.lt-plan-header-compact { min-height: 0; gap: 6px 14px; }
+.lt-plan-header-compact .lt-plan-name > input { font-size: clamp(16px, 1.8vw, 20px); }
 .lt-plan-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; min-width: 0; flex: 1 1 320px; }
 /* El nombre ocupa lo que mide su texto y la fecha, el total y el estado van a su lado (una sola fila: ahorra altura). */
 .lt-plan-name > input {

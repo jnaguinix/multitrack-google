@@ -105,12 +105,87 @@ interface SetlistPageViewProps {
   /** Ajustes de la ventana de salida (piso y techo en dB). */
   outputLevelSettings?: OutputLevelSettings;
   onOpenOutputLevel?: () => void;
+  /** Modo editar y confirmación de vaciado controlados desde la barra superior unificada. */
+  isEditingStrip?: boolean;
+  onToggleEditStrip?: () => void;
+  showClearConfirm?: boolean;
+  onSetShowClearConfirm?: (open: boolean) => void;
 }
 
 function songDuration(song: SongProject): number {
   if (isPadOnlySong(song)) return 0;
-  return song.durationSec || ((song.totalBars || 24) * 4 * 60) / (song.bpm || 120);
+  return song.durationSec || ((song.totalBars || 24) * (song.beatsPerBar || 4) * 60) / (song.bpm || 120);
 }
+
+export interface SetlistHeaderActionsProps {
+  hasSongs: boolean;
+  isEditing: boolean;
+  onToggleEdit: () => void;
+  onRequestClear?: () => void;
+  outputLevelSettings?: OutputLevelSettings;
+  onOpenOutputLevel?: () => void;
+  onStartLive: () => void;
+}
+
+/** Acciones rápidas del Setlist (`Editar`, `Vaciar`, `Volumen`, `Iniciar en vivo`) unificadas en la barra superior. */
+export const SetlistHeaderActions: React.FC<SetlistHeaderActionsProps> = ({
+  hasSongs,
+  isEditing,
+  onToggleEdit,
+  onRequestClear,
+  outputLevelSettings,
+  onOpenOutputLevel,
+  onStartLive,
+}) => (
+  <div className="flex items-center gap-1.5 shrink-0">
+    {hasSongs && (
+      <button
+        type="button"
+        onClick={onToggleEdit}
+        aria-pressed={isEditing}
+        className="lt-control whitespace-nowrap"
+        title="Muestra los botones para quitar canciones del setlist"
+      >
+        {isEditing ? 'Listo' : 'Editar'}
+      </button>
+    )}
+    {onRequestClear && hasSongs && (
+      <button
+        type="button"
+        onClick={onRequestClear}
+        className="lt-control inline-flex items-center gap-1.5 text-neutral-300 hover:text-amber-400 whitespace-nowrap"
+        aria-label="Vaciar setlist"
+        title="Vaciar el setlist sin borrar las canciones de la biblioteca"
+      >
+        <RotateCcw size={14} aria-hidden="true" />
+        <span className="max-xl:hidden">Vaciar</span>
+      </button>
+    )}
+    {onOpenOutputLevel && outputLevelSettings && (
+      <button
+        type="button"
+        onClick={onOpenOutputLevel}
+        className={`lt-control inline-flex items-center gap-1.5 text-xs whitespace-nowrap ${
+          outputLevelSettings.enabled ? 'text-emerald-300 border-emerald-500/40' : 'text-neutral-300'
+        }`}
+        title="Configurar piso y techo de volumen para las salidas de música del Setlist"
+      >
+        <Gauge size={14} aria-hidden="true" />
+        <span>{formatWindowBadge(outputLevelSettings)}</span>
+      </button>
+    )}
+    <button
+      type="button"
+      onClick={onStartLive}
+      disabled={!hasSongs}
+      className="lt-control lt-start-live whitespace-nowrap"
+      title="Monta la primera canción y abre la página En vivo"
+    >
+      <Radio size={15} aria-hidden="true" />
+      <span>Iniciar en vivo</span>
+    </button>
+  </div>
+);
 
 export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   project,
@@ -170,14 +245,32 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   onSetSongTransition,
   onAddSectionTemplate,
   onChangeBpm,
+  isEditingStrip: controlledEditingStrip,
+  onToggleEditStrip,
+  showClearConfirm: controlledClearConfirm,
+  onSetShowClearConfirm,
 }) => {
   const [cursorNotice, setCursorNotice] = useState<string | null>(null);
+  const cursorNoticeTimerRef = useRef<number | null>(null);
   const [isFloatingMixerOpen, setIsFloatingMixerOpen] = useState(false);
-  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [localClearConfirm, setLocalClearConfirm] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isCreatePadOpen, setIsCreatePadOpen] = useState(false);
   const [isPackModalOpen, setIsPackModalOpen] = useState(false);
-  const [isEditingStrip, setIsEditingStrip] = useState(false);
+  const [localEditingStrip, setLocalEditingStrip] = useState(false);
+  const isEditingStrip = controlledEditingStrip ?? localEditingStrip;
+  const toggleEditingStrip = onToggleEditStrip ?? (() => setLocalEditingStrip((v) => !v));
+  const showClearConfirm = controlledClearConfirm ?? localClearConfirm;
+  const setShowClearConfirm = onSetShowClearConfirm ?? setLocalClearConfirm;
+  const actionsUnifiedInTransport = controlledEditingStrip !== undefined && Boolean(project);
+
+  useEffect(() => {
+    return () => {
+      if (cursorNoticeTimerRef.current !== null) {
+        window.clearTimeout(cursorNoticeTimerRef.current);
+      }
+    };
+  }, []);
   const activePack = useMemo(
     () => (project?.padPackId ? (padPacks ?? []).find((p) => p.id === project.padPackId) ?? null : null),
     [project?.padPackId, padPacks]
@@ -233,14 +326,14 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
       }
 
       // Onda simétrica por colores de sección (la misma función que el mapa de En vivo). Deja arriba una franja
-      // libre para los círculos de las secciones.
+      // libre solo si hay círculos de sección.
       drawSectionWaveBars(ctx, {
         width,
         height,
         peaks: masterPeaks,
         sections,
         totalDurationSec,
-        top: 34,
+        top: sections.length > 0 ? 34 : 10,
         bottom: height - 8,
       });
       ctx.globalAlpha = 1;
@@ -259,7 +352,11 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
     onSeekSeconds(targetSec);
     const msg = `Cursor movido a ${formatTimecode(targetSec)}`;
     setCursorNotice(msg);
-    setTimeout(() => {
+    if (cursorNoticeTimerRef.current !== null) {
+      window.clearTimeout(cursorNoticeTimerRef.current);
+    }
+    cursorNoticeTimerRef.current = window.setTimeout(() => {
+      cursorNoticeTimerRef.current = null;
       setCursorNotice((prev) => (prev === msg ? null : prev));
     }, 2500);
   };
@@ -272,7 +369,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
     acc.push(i === 0 ? 0 : acc[i - 1] + songDuration(setlistQueue[i - 1]));
     return acc;
   }, []);
-  const { meta: setlistMeta, setName: setSetlistName, setDate: setSetlistDate } = useSetlistMeta();
+  const { meta: setlistMeta, setName: setSetlistName } = useSetlistMeta();
   const setlistTotalSec = setlistQueue.reduce((sum, song) => sum + songDuration(song), 0);
 
   /** Estado de la caché de audio de una canción, tal como lo muestra su ficha. */
@@ -406,7 +503,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
 
   return (
     <section className="lt-setlist lt-setlist-plan flex-1 min-w-0 min-h-0" aria-labelledby="setlist-title">
-      <header className="lt-plan-header">
+      <header className="lt-plan-header lt-plan-header-compact">
         <div className="lt-plan-name">
           <input
             id="setlist-title"
@@ -417,12 +514,6 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
             aria-label="Nombre del servicio"
           />
           <div className="lt-plan-summary">
-            <input
-              type="date"
-              value={setlistMeta.date}
-              onChange={(e) => setSetlistDate(e.target.value)}
-              aria-label="Fecha del servicio"
-            />
             <span>
               {setlistQueue.length === 0
                 ? 'Sin canciones'
@@ -437,52 +528,19 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
             )}
           </div>
         </div>
-        <div className="lt-plan-header-actions">
-          {setlistQueue.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setIsEditingStrip((v) => !v)}
-              aria-pressed={isEditingStrip}
-              className="lt-control"
-              title="Muestra los botones para quitar canciones del setlist"
-            >
-              {isEditingStrip ? 'Listo' : 'Editar'}
-            </button>
-          )}
-          {onClearSetlist && setlistQueue.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowClearConfirm(true)}
-              className="lt-control lt-icon-control text-neutral-300 hover:text-amber-400"
-              aria-label="Limpiar sesión"
-              title="Vaciar el setlist sin borrar las canciones de la biblioteca"
-            >
-              <RotateCcw size={15} />
-            </button>
-          )}
-          {onOpenOutputLevel && outputLevelSettings && (
-            <button
-              type="button"
-              onClick={onOpenOutputLevel}
-              className={`lt-control inline-flex items-center gap-1.5 text-xs ${
-                outputLevelSettings.enabled ? 'text-emerald-300 border-emerald-500/40' : 'text-neutral-300'
-              }`}
-              title="Configurar piso y techo de volumen para las salidas de música del Setlist"
-            >
-              <Gauge size={14} aria-hidden="true" />
-              <span>{formatWindowBadge(outputLevelSettings)}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onStartLive}
-            disabled={setlistQueue.length === 0}
-            className="lt-control lt-start-live"
-            title="Monta la primera canción y abre la página En vivo"
-          >
-            <Radio size={16} aria-hidden="true" /> Iniciar en vivo
-          </button>
-        </div>
+        {!actionsUnifiedInTransport && (
+          <div className="lt-plan-header-actions">
+            <SetlistHeaderActions
+              hasSongs={setlistQueue.length > 0}
+              isEditing={isEditingStrip}
+              onToggleEdit={toggleEditingStrip}
+              onRequestClear={onClearSetlist ? () => setShowClearConfirm(true) : undefined}
+              outputLevelSettings={outputLevelSettings}
+              onOpenOutputLevel={onOpenOutputLevel}
+              onStartLive={onStartLive}
+            />
+          </div>
+        )}
       </header>
 
       <div
@@ -490,6 +548,8 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
         onDrop={async (e) => {
           if ((e.target as HTMLElement).closest('.lt-tile')) return;
           e.preventDefault();
+          // Arrastrar una ficha del propio setlist fuera de otra ficha no debe intentar volver a añadirla.
+          if (e.dataTransfer.types.includes('application/x-omnitracks-setlist-index')) return;
           const songId = e.dataTransfer.getData('application/x-omnitracks-song-id');
           if (songId) {
             onAddToSetlist(songId);
@@ -591,9 +651,9 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
             }
             description="Doble clic en fader = 0.0 dB · Doble clic en knob = Centrar (C) · Pulsa Esc o fuera de la tarjeta para cerrar"
             actions={
-              <button type="button" onClick={onResetMixer} className="lt-control">
+              <button type="button" onClick={onResetMixer} className="lt-control" title="Restablecer mezcla a 0 dB">
                 <RotateCcw size={14} aria-hidden="true" />
-                <span>Restablecer mezcla a 0 dB</span>
+                <span>Restablecer</span>
               </button>
             }
             onClose={() => setIsFloatingMixerOpen(false)}
