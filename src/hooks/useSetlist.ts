@@ -28,6 +28,8 @@ interface UseSetlistDeps {
   handleLoadProjectImmediately: (projectId: string, autoPlay?: boolean) => Promise<void>;
   /** Evita que `useAlwaysMountedSong` remonte una canción de la biblioteca tras vaciar el setlist. */
   onSetAutoMountSuppressed?: (suppressed: boolean) => void;
+  /** Cancela una activación pendiente al vaciar el setlist o quitar la última canción. */
+  cancelPendingActivation?: () => void;
 }
 
 export function useSetlist({
@@ -44,6 +46,7 @@ export function useSetlist({
   setlistQueue,
   handleLoadProjectImmediately,
   onSetAutoMountSuppressed,
+  cancelPendingActivation,
 }: UseSetlistDeps) {
   const handleAddToSetlist = (projectId: string) => {
     const song = projectsRef.current.find((x) => x.id === projectId);
@@ -242,6 +245,7 @@ export function useSetlist({
       if (remainingOrdered.length > 0) {
         void handleLoadProjectImmediately(remainingOrdered[0].id, false);
       } else {
+        cancelPendingActivation?.();
         onSetAutoMountSuppressed?.(true);
         setMissingNativeCache(false);
         setCurrentProject(null);
@@ -310,6 +314,7 @@ export function useSetlist({
       }
     }
 
+    cancelPendingActivation?.();
     onSetAutoMountSuppressed?.(true);
     setMissingNativeCache(false);
     setCurrentProject(null);

@@ -930,7 +930,12 @@ fn finish_decoded_track(
         created_at: now_iso,
     };
 
-    // 5. Atomic write to disk
+    // 5. Verificar espacio exacto para los bytes reales de PCM antes de escribir el temporal (cubre la ruta por bytes
+    //    donde la cabecera comprimida puede subestimar el tamaño decodificado).
+    let pcm_bytes = (pcm_samples.len() as u64).saturating_mul(std::mem::size_of::<i16>() as u64);
+    super::cache::check_free_disk_space(base_dir, pcm_bytes)?;
+
+    // 6. Atomic write to disk
     let dur_quant_end = t_write_start.elapsed();
     write_track_pcm_and_metadata(base_dir, project_id, &metadata, &pcm_samples)?;
     let dur_write = t_write_start.elapsed();

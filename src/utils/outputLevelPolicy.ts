@@ -617,14 +617,15 @@ function resolveEffectiveLoudness(
       : null;
 
   const tracks = song?.tracks;
-  if (!loudness || !tracks || tracks.length === 0 || !hasV5TrackStats(loudness)) {
+  if (!loudness || !tracks || !hasV5TrackStats(loudness)) {
     return { measuredDb: rawDb, measuredPeakDb: rawPeakDb, allMusicSilent: false };
   }
 
   const stats = loudness.trackStats!;
   const musicTracks = tracks.filter(isMusicOutputTrack);
   if (musicTracks.length === 0) {
-    return { measuredDb: rawDb, measuredPeakDb: rawPeakDb, allMusicSilent: false };
+    // Con estadísticas v5 y sin pistas musicales presentes (p. ej. se quitó la última), no reutilizar medidas viejas.
+    return { measuredDb: null, measuredPeakDb: null, allMusicSilent: true };
   }
 
   // Comprobar si la mezcla actual coincide con el estado exacto que midió Rust (`baseGain` y `baseActive`),

@@ -135,6 +135,7 @@ export class NativeAudioEngine {
       this.onTracksRelinkedCallback?.(projectId, folderPath, pathsByTrackId),
   });
   private playPendingProjectId: string | null = null;
+  private playPendingGen = -1;
   private playIntentGen = 0;
 
   constructor() {
@@ -197,10 +198,19 @@ export class NativeAudioEngine {
     return this.cache.formatImportProgress(projectId);
   }
 
+  public getPlayIntentGen(): number {
+    return this.playIntentGen;
+  }
+
   public consumePlayPending(projectId: string): boolean {
+    if (this.playPendingProjectId === projectId && this.playPendingGen === this.playIntentGen) {
+      this.playPendingProjectId = null;
+      this.playPendingGen = -1;
+      return true;
+    }
     if (this.playPendingProjectId === projectId) {
       this.playPendingProjectId = null;
-      return true;
+      this.playPendingGen = -1;
     }
     return false;
   }
@@ -400,6 +410,7 @@ export class NativeAudioEngine {
     const progress = this.cache.getImportProgress(projId);
     if (progress && !progress.completed) {
       this.playPendingProjectId = projId;
+      this.playPendingGen = intent;
       this.onNoticeCallback?.(
         `Decodificando pistas (${progress.percent}%) de "${this.currentProject.title}"... Comenzará a sonar al finalizar.`
       );
@@ -457,6 +468,7 @@ export class NativeAudioEngine {
   public async pause(): Promise<void> {
     this.playIntentGen++;
     this.playPendingProjectId = null;
+    this.playPendingGen = -1;
     const invoke = getInvoke();
     if (!invoke) return;
     try {
@@ -479,6 +491,7 @@ export class NativeAudioEngine {
   public async stop(): Promise<void> {
     this.playIntentGen++;
     this.playPendingProjectId = null;
+    this.playPendingGen = -1;
     const invoke = getInvoke();
     if (!invoke) return;
     try {
@@ -568,10 +581,17 @@ export class NativeAudioEngine {
   // ===========================================================================
   public prepareProjectShell(project: SongProject): void {
     const prevId = this.currentProject?.id;
+    const prevProjectId = this.currentProject?.id;
+    if (prevProjectId && prevProjectId !== project.id) {
+      this.playIntentGen++;
+      this.playPendingProjectId = null;
+      this.playPendingGen = -1;
+    }
     this.currentProject = project;
     if (prevId && prevId !== project.id) {
       this.playIntentGen++;
       this.playPendingProjectId = null;
+      this.playPendingGen = -1;
       debugMode.trace('carga', () => `cambio de canción ${prevId} → ${project.id}: se detiene el audio y se descarta lo cargado`);
       this.loadedProjectId = null;
       this.poller?.invalidate();
@@ -658,6 +678,12 @@ export class NativeAudioEngine {
 
   /** Envía TODO el estado de la canción al motor (carga, importación, reapertura). */
   public updateProjectConfig(project: SongProject): void {
+    const prevProjectId = this.currentProject?.id;
+    if (prevProjectId && prevProjectId !== project.id) {
+      this.playIntentGen++;
+      this.playPendingProjectId = null;
+      this.playPendingGen = -1;
+    }
     this.currentProject = project;
     this.pendingAutoLevelSync = false;
     this.controlSync.syncAll(project);
@@ -707,6 +733,12 @@ export class NativeAudioEngine {
         ? (onProgressOrBuffers as (percent: number, text: string) => void)
         : undefined;
 
+    const prevProjectId = this.currentProject?.id;
+    if (prevProjectId && prevProjectId !== project.id) {
+      this.playIntentGen++;
+      this.playPendingProjectId = null;
+      this.playPendingGen = -1;
+    }
     this.currentProject = project;
     debugMode.trace('carga', () => `loadProject ${project.id} («${project.title}», ${project.tracks.length} pistas)`);
 
@@ -856,7 +888,13 @@ export class NativeAudioEngine {
     if (!invoke) return;
     try {
       await invoke('audio_switch_to_preloaded');
-      this.currentProject = project;
+      const prevProjectId = this.currentProject?.id;
+    if (prevProjectId && prevProjectId !== project.id) {
+      this.playIntentGen++;
+      this.playPendingProjectId = null;
+      this.playPendingGen = -1;
+    }
+    this.currentProject = project;
       this.loadedProjectId = project.id;
       this.updateProjectConfig(project);
       this.notifyCache();

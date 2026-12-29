@@ -22,8 +22,8 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
   const [missingNativeCache, setMissingNativeCache] = useState(false);
   const [isGeneratingNativeCache, setIsGeneratingNativeCache] = useState(false);
   const [nativeCacheProgress, setNativeCacheProgress] = useState<NativeCacheProgress>({ percent: 0, text: '' });
-  const currentProjectIdRef = useRef<string | undefined>(currentProject?.id);
-  currentProjectIdRef.current = currentProject?.id;
+  const currentProjectRef = useRef<SongProject | null>(currentProject);
+  currentProjectRef.current = currentProject;
   const trackIdsKey = currentProject?.tracks.map((t) => t.id).join(',') ?? '';
 
   useEffect(() => {
@@ -61,9 +61,10 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
     syncFromEngine();
 
     if (!nativeAudioEngine.isProjectImporting(projId)) {
-      nativeAudioEngine.checkProjectCacheStatus(currentProject).then((st) => {
+      nativeAudioEngine.checkProjectCacheStatus(currentProject).then(() => {
         if (!cancelled && !nativeAudioEngine.isProjectImporting(projId)) {
-          setMissingNativeCache(!st.isReady);
+          // Leer siempre el último estado publicado (descarta respuestas obsoletas).
+          syncFromEngine();
         }
       });
     }
@@ -95,13 +96,23 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
           { askForFolder: true }
         );
         if (ok) {
-          if (currentProjectIdRef.current === project.id) {
+          const latest = currentProjectRef.current;
+          const sameSources =
+            latest &&
+            latest.id === project.id &&
+            latest.tracks.length === project.tracks.length &&
+            latest.tracks.every((t, i) => {
+              const p = project.tracks[i];
+              return t.id === p.id && (t.filePath ?? '') === (p.filePath ?? '');
+            });
+          if (sameSources && latest) {
             setMissingNativeCache(false);
-            await nativeAudioEngine.loadProject(project);
-            showToast(`Caché nativa lista para "${project.title}".`);
+            // Usar la versión vigente (`latest`) para no revertir mutes/faders cambiados durante la decodificación.
+            await nativeAudioEngine.loadProject(latest);
+            showToast(`Caché nativa lista para "${latest.title}".`);
           } else {
-            await nativeAudioEngine.checkProjectCacheStatus(project);
-            showToast(`Caché nativa lista para "${project.title}" (no se cambió la canción actual).`);
+            await nativeAudioEngine.checkProjectCacheStatus(latest?.id === project.id ? latest : project);
+            showToast(`Caché nativa lista para "${project.title}" (no se cambió la mezcla actual).`);
           }
         } else if (!nativeAudioEngine.getLastCacheError(project.id)) {
           showToast(`No se pudo generar la caché nativa para "${project.title}".`);

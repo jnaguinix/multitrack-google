@@ -89,6 +89,21 @@ const track = (over: Partial<TrackChannel>): TrackChannel => ({
   );
   assert(dupIdPlan.initialTracks[0].id !== 'stem-01' && dupIdPlan.initialTracks[0].id.toLowerCase() !== 'stem-01', `no debe colisionar con STEM-01: ${dupIdPlan.initialTracks[0].id}`);
   assert(dupIdPlan.idByScanId.get('stem-01') === dupIdPlan.initialTracks[0].id, 'idByScanId refleja el ID final único');
+
+  // Hallazgo #2b: planReimportedTracks evita colisiones por mayúsculas/minúsculas en Windows (stem-01 vs STEM-01).
+  const caseExisting = {
+    tracks: [track({ id: 'STEM-01', name: 'Bajo', fileName: 'Bass.wav' })],
+  } as unknown as SongProject;
+  const casePlan = planReimportedTracks(
+    [
+      track({ id: 'stem-01', name: 'Batería', fileName: 'Drums.wav' }),
+      track({ id: 'stem-02', name: 'Bajo', fileName: 'Bass.wav' }),
+    ],
+    caseExisting
+  );
+  const lowerSet = new Set(casePlan.tracks.map((t) => t.id.toLowerCase()));
+  assert(lowerSet.size === 2, `en Windows stem-01 y STEM-01 no pueden convivir: ${casePlan.tracks.map((t) => t.id).join(', ')}`);
+  assert(casePlan.tracks[1].id === 'STEM-01', 'la pista emparejada conserva su grafía original STEM-01');
 }
 
 // ---- Secciones, reimportación y canción nueva

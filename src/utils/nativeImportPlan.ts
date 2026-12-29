@@ -211,16 +211,22 @@ export function planReimportedTracks(initialTracks: TrackChannel[], existing: So
 
   pass((prev, next) => Boolean(prev.filePath && next.filePath) && normalizedPath(prev.filePath) === normalizedPath(next.filePath));
   pass((prev, next) => Boolean(prev.fileName && next.fileName) && prev.fileName!.toLowerCase() === next.fileName!.toLowerCase());
-  pass((prev, next) => prev.id === next.id && !otherFile(prev, next));
+  pass((prev, next) => prev.id.toLowerCase() === next.id.toLowerCase() && !otherFile(prev, next));
   pass((prev, next) => prev.name.toLowerCase() === next.name.toLowerCase());
 
-  const taken = new Set<string>([...previous.map((p) => p.id), ...initialTracks.map((t) => t.id)]);
-  const used = new Set<string>();
+  // En Windows los nombres de archivo `.pcm`/`.json` no distinguen mayúsculas/minúsculas.
+  const takenLower = new Set<string>([
+    ...previous.map((p) => p.id.toLowerCase()),
+    ...initialTracks.map((t) => t.id.toLowerCase()),
+  ]);
+  const prevIdsLower = new Set<string>(previous.map((p) => p.id.toLowerCase()));
+  const usedLower = new Set<string>();
   const freshId = (base: string): string => {
     for (let n = 2; ; n++) {
       const candidate = `${base}-n${n}`;
-      if (!taken.has(candidate)) {
-        taken.add(candidate);
+      const lower = candidate.toLowerCase();
+      if (!takenLower.has(lower)) {
+        takenLower.add(lower);
         return candidate;
       }
     }
@@ -230,9 +236,10 @@ export function planReimportedTracks(initialTracks: TrackChannel[], existing: So
   const tracks = initialTracks.map((next, i) => {
     const prev = matchOf[i];
     let id = prev ? prev.id : next.id;
+    const idLower = id.toLowerCase();
     // Sin pareja: no puede llevar el ID de una pista anterior (su caché es de otro archivo). Y ningún ID se repite.
-    if ((!prev && previous.some((p) => p.id === id)) || used.has(id)) id = freshId(id);
-    used.add(id);
+    if ((!prev && prevIdsLower.has(idLower)) || usedLower.has(idLower)) id = freshId(id);
+    usedLower.add(id.toLowerCase());
     idByScanId.set(next.id, id);
     if (!prev) return id === next.id ? next : { ...next, id };
     return {

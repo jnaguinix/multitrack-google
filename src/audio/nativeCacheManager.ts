@@ -241,12 +241,12 @@ export class NativeCacheManager {
   }
 
   /** Consulta al backend y actualiza el estado síncrono. Lanza si el backend falla. */
-  private async queryCacheStatus(projectId: string, trackIds: string[]): Promise<CacheStatus> {
+  private async queryCacheStatus(projectId: string, trackIds: string[], rev?: number): Promise<CacheStatus> {
     const invoke = this.deps.getInvoke();
     if (!invoke) return { isReady: false, cachedCount: 0, totalCount: trackIds.length };
 
-    const rev = (this.statusRevByProject.get(projectId) ?? 0) + 1;
-    this.statusRevByProject.set(projectId, rev);
+    const myRev = rev ?? (this.statusRevByProject.get(projectId) ?? 0) + 1;
+    if (rev === undefined) this.statusRevByProject.set(projectId, myRev);
 
     const res: any = await invoke('audio_get_project_cache_status', {
       projectId,
@@ -265,7 +265,7 @@ export class NativeCacheManager {
         }, 0)
       : 0;
     // Descartar si mientras llegaba esta respuesta se lanzó una consulta más reciente para este proyecto.
-    if (this.statusRevByProject.get(projectId) === rev) {
+    if (this.statusRevByProject.get(projectId) === myRev) {
       this.setNativeReady(projectId, isReady, { isReady, cachedCount, totalCount, sizeBytes });
     }
     return {
@@ -284,11 +284,16 @@ export class NativeCacheManager {
     }
     const trackIds = project.tracks.map((t) => t.id);
     this.trackIdsByProject.set(project.id, trackIds);
+    const myRev = (this.statusRevByProject.get(project.id) ?? 0) + 1;
+    this.statusRevByProject.set(project.id, myRev);
     try {
-      return await this.queryCacheStatus(project.id, trackIds);
+      return await this.queryCacheStatus(project.id, trackIds, myRev);
     } catch (err) {
       console.error(`[NativeAudioEngine] Error consultando el estado de la caché de '${project.id}':`, err);
-      this.setNativeReady(project.id, false);
+      // No pisar el mapa con un fallo antiguo si ya salió una consulta más reciente.
+      if (this.statusRevByProject.get(project.id) === myRev) {
+        this.setNativeReady(project.id, false);
+      }
       return { isReady: false, cachedCount: 0, totalCount: trackIds.length };
     }
   }

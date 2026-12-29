@@ -14,6 +14,8 @@ interface Deps {
   setProjects: React.Dispatch<React.SetStateAction<SongProject[]>>;
   setCurrentProject: React.Dispatch<React.SetStateAction<SongProject | null>>;
   showToast: (msg: string) => void;
+  /** Cancela cualquier `activateProject` pendiente para evitar que reviva una canción borrada. */
+  cancelPendingActivation?: () => void;
 }
 
 /** Eliminar una canción de la biblioteca (tras confirmarlo): los archivos originales no se tocan. */
@@ -26,6 +28,7 @@ export function useLibraryDeletion({
   setProjects,
   setCurrentProject,
   showToast,
+  cancelPendingActivation,
 }: Deps) {
   const [songToDeleteFromLibrary, setSongToDeleteFromLibrary] = useState<SongProject | null>(null);
 
@@ -34,8 +37,13 @@ export function useLibraryDeletion({
     const song = songToDeleteFromLibrary;
     setSongToDeleteFromLibrary(null);
 
-    if (currentProjectRef.current?.id === song.id && audioEngine.getTransportState().isPlaying) {
-      audioEngine.stop();
+    if (currentProjectRef.current?.id === song.id) {
+      cancelPendingActivation?.();
+      if (audioEngine.getTransportState().isPlaying) {
+        audioEngine.stop();
+      }
+    } else {
+      cancelPendingActivation?.();
     }
 
     audioEngine.evictSongFromRamCache(song.id);

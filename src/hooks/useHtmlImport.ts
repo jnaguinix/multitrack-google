@@ -80,11 +80,8 @@ export function useHtmlImport({
         }));
         const matches = findSongFingerprintMatches(incoming, projectsRef.current);
         if (matches.length > 0) {
-          const top = matches[0];
-          if (matches.length === 1 && top.matchRatio === 1.0) {
-            showToast(`"${top.song.title}" ya está en la biblioteca: no se importó de nuevo.`);
-            return;
-          }
+          // Cuando solo tenemos tamaño (sin duración ni ruta de carpeta), dos canciones distintas pueden
+          // coincidir al 100 %: siempre pedimos confirmación en lugar de descartar silenciosamente.
           const firstPath = (validFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath;
           const sourceLabel = (firstPath && firstPath.split('/')[0]) || validFiles[0].name;
           const userChoice = await new Promise<SongProject | null | 'cancel'>((resolve) => {

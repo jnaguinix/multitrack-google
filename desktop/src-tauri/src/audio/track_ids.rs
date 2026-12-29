@@ -18,15 +18,16 @@ pub fn assign_track_ids(matched: &[Option<String>]) -> Vec<String> {
 /// sidecar conoce, estén o no sus archivos en esta carpeta): una pista conocida cuyo archivo falta o se renombró
 /// conserva su caché PCM bajo ese ID, y un archivo nuevo que lo heredara tomaría audio de otro archivo.
 pub fn assign_track_ids_reserving(matched: &[Option<String>], reserved: &[String]) -> Vec<String> {
-    let mut used: HashSet<String> = HashSet::new();
+    // Windows no distingue mayúsculas/minúsculas en rutas `.pcm`/`.json`.
+    let mut used_lower: HashSet<String> = HashSet::new();
     let mut keeps: Vec<bool> = Vec::with_capacity(matched.len());
     for m in matched {
         keeps.push(match m {
-            Some(id) => used.insert(id.clone()),
+            Some(id) => used_lower.insert(id.to_ascii_lowercase()),
             None => false,
         });
     }
-    used.extend(reserved.iter().cloned());
+    used_lower.extend(reserved.iter().map(|id| id.to_ascii_lowercase()));
     let mut next = 0u32;
     let mut out = Vec::with_capacity(matched.len());
     for (m, keep) in matched.iter().zip(keeps) {
@@ -37,7 +38,7 @@ pub fn assign_track_ids_reserving(matched: &[Option<String>], reserved: &[String
         loop {
             next += 1;
             let candidate = format!("stem-{next:02}");
-            if used.insert(candidate.clone()) {
+            if used_lower.insert(candidate.to_ascii_lowercase()) {
                 out.push(candidate);
                 break;
             }

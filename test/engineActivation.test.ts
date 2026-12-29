@@ -246,7 +246,16 @@ async function main() {
     await engine.play();
     await engine.stop();
     assert.equal(engine.consumePlayPending('STP'), false, 'Stop cancela el Play diferido');
-    console.log('OK #10: Stop cancela Play en curso y Play diferido');
+
+    // Hallazgo #10b: Play diferido en A, luego cargar B directamente (sin prepareProjectShell) y volver a A: no debe sonar.
+    (engine as any).cache.markImportStarted('A-pend', 'Importando...', 1);
+    engine.prepareProjectShell(song('A-pend'));
+    await engine.play();
+    ready.set('B-mid', true);
+    await engine.loadProject(song('B-mid'));
+    (engine as any).cache.markImportCompleted('A-pend');
+    assert.equal(engine.consumePlayPending('A-pend'), false, 'cambiar de canción en loadProject cancela el Play diferido de A');
+    console.log('OK #10/#10b: Stop y cambio A→B→A cancelan Play en curso y diferido');
   }
   console.log('engineActivation.test.ts OK');
   process.exit(0);

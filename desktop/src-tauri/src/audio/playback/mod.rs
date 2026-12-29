@@ -213,6 +213,14 @@ impl PlaybackEngine {
         // Plan 6.12: primero se valida la caché nueva (solo lectura) y recién después se para la canción montada y se
         // cambian BPM, secciones y metrónomo. Antes se mutaba todo y luego se validaba: con una caché que faltaba, la
         // canción anterior quedaba parada, en buffering y con los datos de la nueva.
+        // Comprobar manifiesto vacío (`Some([])`) ANTES de buscar la carpeta PCM: así una canción normal sin pistas
+        // devuelve «sin pistas configuradas» en vez de pedir generar caché.
+        if let Some(controls) = track_controls.as_ref() {
+            if controls.is_empty() {
+                return Err("Esta canción no tiene pistas configuradas.".to_string());
+            }
+        }
+
         let proj_dir = get_project_cache_dir(base_dir, project_id, device_sample_rate);
         if !proj_dir.exists() {
             let pcm_root = base_dir.join("pcm").join(project_id);
@@ -259,12 +267,8 @@ impl PlaybackEngine {
         }
 
         // Manifiesto: si la interfaz declara las pistas del proyecto (`trackControls`), la caché debe tenerlas todas y
-        // solo se cargan esas. Distinguimos `Some([])` (canción sin pistas: nunca cargar fantasmas del disco) de `None`
-        // (llamador sin manifiesto).
+        // solo se cargan esas (`Some([])` ya se rechazó antes de buscar la carpeta PCM).
         if let Some(controls) = track_controls.as_ref() {
-            if controls.is_empty() {
-                return Err("Esta canción no tiene pistas configuradas.".to_string());
-            }
             let missing: Vec<&str> = controls
                 .iter()
                 .map(|c| c.track_id.as_str())

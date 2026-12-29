@@ -235,7 +235,14 @@ export default function App() {
     }
   }, []);
 
-  const { activateProject, activationCountRef, isActivatingProject, handleNextSetlistSong, handlePrevSetlistSong } =
+  const {
+    activateProject,
+    cancelPendingActivation,
+    activationCountRef,
+    isActivatingProject,
+    handleNextSetlistSong,
+    handlePrevSetlistSong,
+  } =
     useProjectActivation({
       currentProjectRef,
       projectsRef,
@@ -514,6 +521,7 @@ export default function App() {
     setProjects,
     setCurrentProject,
     showToast,
+    cancelPendingActivation,
   });
 
   const {
@@ -557,6 +565,7 @@ export default function App() {
     setlistQueue,
     handleLoadProjectImmediately,
     onSetAutoMountSuppressed: setAutoMountSuppressed,
+    cancelPendingActivation,
   });
 
   const {

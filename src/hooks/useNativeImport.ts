@@ -91,14 +91,24 @@ export function useNativeImport({
 
           if (fingerprintCandidates.length > 0) {
             const topCandidate = fingerprintCandidates[0];
-            const normFolder = (p: string | undefined) => (p ?? '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
-            const sameFolder =
-              Boolean(scanned.folderPath && topCandidate.song.folderPath) &&
-              normFolder(scanned.folderPath) === normFolder(topCandidate.song.folderPath);
-            // Solo fusionar automáticamente si es coincidencia exacta Y viene de la misma carpeta.
-            // Dos canciones distintas de otras carpetas pueden coincidir en duración y tamaño exportados.
+            const normPath = (p: string | undefined) => (p ?? '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+            const isFolderImport = Boolean(source.folderPath);
+            const sameSource = isFolderImport
+              ? Boolean(scanned.folderPath && topCandidate.song.folderPath) &&
+                normPath(scanned.folderPath) === normPath(topCandidate.song.folderPath)
+              : (() => {
+                  const inPaths = scanned.files.map((f) => normPath(f.filePath)).sort();
+                  const exPaths = topCandidate.song.tracks.map((t) => normPath(t.filePath)).sort();
+                  return (
+                    inPaths.length === exPaths.length &&
+                    inPaths.length > 0 &&
+                    inPaths.every((p, idx) => Boolean(p) && p === exPaths[idx])
+                  );
+                })();
+            // Solo fusionar automáticamente si es coincidencia exacta Y procede de la misma fuente
+            // (misma carpeta para carpetas, o exactamente las mismas rutas de archivo para archivos sueltos).
             const isExactSingleMatch =
-              fingerprintCandidates.length === 1 && topCandidate.matchRatio === 1.0 && sameFolder;
+              fingerprintCandidates.length === 1 && topCandidate.matchRatio === 1.0 && sameSource;
 
             if (isExactSingleMatch) {
               // 100% exact match and unique candidate: update existing song without prompt
@@ -124,16 +134,14 @@ export function useNativeImport({
                 existingCandidate = null;
               }
             }
-          } else {
-            // Secondary fallback: check by exact folderPath
-            const folderMatch = scanned.folderPath
-              ? projectsRef.current.find(
-                  (p) =>
-                    p.folderPath &&
-                    scanned.folderPath &&
-                    p.folderPath.toLowerCase() === scanned.folderPath.toLowerCase()
-                )
-              : null;
+          } else if (source.folderPath && scanned.folderPath) {
+            // Secondary fallback (solo para importación de carpeta completa): comprobar por folderPath exacto.
+            // En selección de archivos sueltos una carpeta compartida no identifica una canción.
+            const folderMatch = projectsRef.current.find(
+              (p) =>
+                p.folderPath &&
+                p.folderPath.toLowerCase() === scanned.folderPath.toLowerCase()
+            );
             if (folderMatch) {
               existingCandidate = folderMatch;
             }
@@ -172,14 +180,15 @@ export function useNativeImport({
         const initialBars = Math.max(4, Math.ceil(initialDurationSec / secPerBar));
         const initialSections = scannedSections(scanned);
 
-        // ID de cada pista en el escaneo -> ID que lleva en la canción (al reimportar puede conservar el anterior;
-        // al añadir pistas evita chocar con IDs ya existentes). El motor decodifica y guarda la caché con el segundo.
-        let finalIdByScanId = new Map<string, string>(addIdByScanId);
+        // Composición limpia de IDs:
+        // 1) `addIdByScanId` solo contiene las filas ACEPTADAS (ignora las marcadas como «Ignorar») y reserva IDs ya existentes.
+        // 2) En reimportación, `reimportIdByInitialId` traduce el ID inicial al ID final (p. ej. conservando `stem-03`).
+        let reimportIdByInitialId: Map<string, string> | null = null;
         let newSongProject: SongProject;
         if (effectiveMode === 'new-song') {
           if (existingCandidate) {
             const reimport = planReimportedTracks(initialTracks, existingCandidate);
-            finalIdByScanId = reimport.idByScanId;
+            reimportIdByInitialId = reimport.idByScanId;
             // Re-importing existing song: keep user edits, sections and mix settings!
             newSongProject = {
               ...existingCandidate,
@@ -270,14 +279,12 @@ export function useNativeImport({
           `[NativeImport] "${newSongProject.title}" montada en UI en ${mountMs.toFixed(1)} ms. Decodificando ${scanned.files.length} pistas en segundo plano (ya está en el setlist)...`
         );
 
-        const importedIds = new Set(initialTracks.map((tr) => tr.id));
-        const filesToImport = scanned.files
-          .map((f) => {
-            const mappedId = finalIdByScanId.get(f.trackId) ?? f.trackId;
-            return { filePath: f.filePath, scanId: f.trackId, trackId: mappedId };
-          })
-          .filter((f) => importedIds.has(finalIdByScanId.get(f.scanId) ?? f.scanId) || importedIds.has(f.trackId))
-          .map(({ filePath, trackId }) => ({ filePath, trackId }));
+        const filesToImport = scanned.files.flatMap(({ trackId, filePath }) => {
+          const initialId = addIdByScanId.get(trackId);
+          if (initialId === undefined) return []; // fila ignorada en el asistente
+          const finalId = reimportIdByInitialId?.get(initialId) ?? initialId;
+          return [{ filePath, trackId: finalId }];
+        });
 
         if (filesToImport.length === 0) {
           showToast(`"${newSongProject.title}": sin pistas nuevas para decodificar.`);

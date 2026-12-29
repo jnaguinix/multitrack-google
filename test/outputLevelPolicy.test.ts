@@ -589,6 +589,19 @@ assertNoJargon(formatWindowBadge(active));
     );
     assert.ok(withBoth.autoGainDb < -3.0, `con batería fuerte recorta (${withBoth.autoGainDb})`);
     assert.ok(drumsDeleted.autoGainDb > withBoth.autoGainDb + 6.0, `al borrar batería recalcula y deja de recortar (${drumsDeleted.autoGainDb} vs ${withBoth.autoGainDb})`);
+
+    // Al borrar la última pista musical (solo queda Click), debe devolver Sin música y 0 dB (no reutilizar −4 dB).
+    const onlyClickLeft = computeSongLevelAdjustment(
+      {
+        tracks: [
+          { id: 'c1', name: 'Click', role: 'click', bus: 'cue-click', gain: 1.0, pan: 0, muted: false, soloed: false },
+        ] as unknown as SongProject['tracks'],
+        loudness: baseLoudness,
+      },
+      strongPreset
+    );
+    assert.equal(onlyClickLeft.autoGainDb, 0, 'sin pistas musicales no aplica recorte viejo');
+    assert.equal(onlyClickLeft.label, 'Sin música');
   }
 }
 

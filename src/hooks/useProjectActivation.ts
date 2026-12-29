@@ -4,6 +4,7 @@ import { audioEngine } from '../audio/audioEngine';
 import { logAsyncError } from '../utils/asyncErrors';
 import { debugMode } from '../utils/debugMode';
 import { normalizeProjectSectionsToTime } from '../storage/projectDb';
+import { isPadOnlySong } from '../utils/padSong';
 import { resolveTransition } from '../utils/setlistTransition';
 import { withLatestSetlistState } from '../utils/setlistMerge';
 import type { SetlistTransitionMode, SongProject } from '../types/project';
@@ -41,6 +42,9 @@ export function useProjectActivation({
   const activationCountRef = useRef(0);
   /** Número de la última activación pedida: solo esa puede publicar su resultado (la última orden manda). */
   const activationSeqRef = useRef(0);
+  const cancelPendingActivation = useCallback(() => {
+    activationSeqRef.current++;
+  }, []);
   const [isActivatingProject, setIsActivatingProject] = useState(false);
 
   // Activate a project using cached AudioBuffers if available and log console.info metrics
@@ -50,8 +54,15 @@ export function useProjectActivation({
       predecodedBuffers?: Map<string, AudioBuffer>,
       explicitPlayIfAlreadyInRam = false
     ): Promise<ActivationResult> => {
+      // Una canción normal sin pistas no se puede montar: conservar la consola actual (y su audio).
+      if (!isPadOnlySong(projectToLoad) && projectToLoad.tracks.length === 0) {
+        showToast(`"${projectToLoad.title}" no tiene pistas configuradas.`);
+        return 'failed';
+      }
+
       const t0 = performance.now();
       const seq = ++activationSeqRef.current;
+      const playGenAtStart = audioEngine.getPlayIntentGen?.() ?? 0;
       const superseded = () => seq !== activationSeqRef.current;
       activationCountRef.current++;
       setIsActivatingProject(true);
@@ -70,9 +81,9 @@ export function useProjectActivation({
 
         const { peaksMap, wasCancelled } = await audioEngine.loadProject(normalizedProj, cachedBuffers);
 
-        // Si el usuario eligió otra canción mientras esta se montaba, esta ya no publica nada ni reproduce.
-        if (wasCancelled || superseded()) {
-          debugMode.trace('carga', () => `activación de ${normalizedProj.id} descartada (superada por otra más reciente)`);
+        // Si el usuario eligió otra canción, borró esta o vació el setlist mientras se montaba, no publicar ni reproducir.
+        if (wasCancelled || superseded() || !projectsRef.current.some((p) => p.id === normalizedProj.id)) {
+          debugMode.trace('carga', () => `activación de ${normalizedProj.id} descartada (superada o eliminada)`);
           return 'superseded';
         }
 
@@ -108,15 +119,17 @@ export function useProjectActivation({
         setCurrentProject(updatedProject);
         audioEngine.updateProjectConfig(updatedProject);
         void projectSaves.saveNow(updatedProject);
-        setProjects((prev) => {
-          const exists = prev.some((p) => p.id === updatedProject.id);
-          if (!exists) return [updatedProject, ...prev];
-          return prev.map((p) => (p.id === updatedProject.id ? updatedProject : p));
-        });
+        setProjects((prev) => prev.map((p) => (p.id === updatedProject.id ? updatedProject : p)));
 
-        // Never start spontaneous playback after a slow disk load;
-        // only play if explicitly requested AND the song was already 100% ready in RAM / staged streaming
-        if (explicitPlayIfAlreadyInRam && (cameFromCache || isDesktopApp) && audioEngine.hasPlayableAudio()) {
+        // No arrancar si el usuario pulsó Stop/Pause o cambió de canción durante la carga.
+        const currentPlayGen = audioEngine.getPlayIntentGen?.() ?? playGenAtStart;
+        const playStillAllowed = currentPlayGen === playGenAtStart;
+        if (
+          explicitPlayIfAlreadyInRam &&
+          playStillAllowed &&
+          (cameFromCache || isDesktopApp) &&
+          audioEngine.hasPlayableAudio()
+        ) {
           void audioEngine.play();
         }
         return playable ? 'mounted' : 'failed';
@@ -149,8 +162,10 @@ export function useProjectActivation({
         return;
       }
 
-      // «Lista» lo dice el motor (caché en disco al día), no el campo `pcm` de las pistas en React, que puede estar
-      // sin rellenar aunque la caché exista y dejaba la siguiente montada y en pausa en pleno servicio.
+      // Capturar la secuencia y la intención de Play ANTES de consultar caché: si el usuario monta otra canción o
+      // pulsa Stop durante esa espera, esta transición no arranca ni reemplaza la nueva.
+      const seqBeforeCheck = activationSeqRef.current;
+      const playGenBeforeCheck = audioEngine.getPlayIntentGen?.() ?? 0;
       let cacheReady = false;
       if (autoPlay) {
         try {
@@ -159,7 +174,9 @@ export function useProjectActivation({
           debugMode.error('comprobar la caché de la siguiente canción', err);
         }
       }
-      const result = await activateProject(nextSong, undefined, autoPlay && cacheReady);
+      if (seqBeforeCheck !== activationSeqRef.current) return;
+      const playStillAllowed = (audioEngine.getPlayIntentGen?.() ?? playGenBeforeCheck) === playGenBeforeCheck;
+      const result = await activateProject(nextSong, undefined, autoPlay && cacheReady && playStillAllowed);
       if (result === 'superseded') return;
       if (result === 'failed') {
         showToast(`No se pudo montar la siguiente canción: ${nextSong.title}. Revisa sus archivos o pulsa «Generar caché nativa».`);
@@ -203,5 +220,12 @@ export function useProjectActivation({
     return () => audioEngine.setOnSongEnded(null);
   }, [handleNextSetlistSong, setlistTransitionMode]);
 
-  return { activateProject, activationCountRef, isActivatingProject, handleNextSetlistSong, handlePrevSetlistSong };
+  return {
+    activateProject,
+    cancelPendingActivation,
+    activationCountRef,
+    isActivatingProject,
+    handleNextSetlistSong,
+    handlePrevSetlistSong,
+  };
 }
