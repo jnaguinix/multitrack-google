@@ -27,7 +27,7 @@ import { CreatePadSongModal } from './modals/CreatePadSongModal';
 import { PadPackManagerModal } from './modals/PadPackManagerModal';
 import { PadStagePanel } from './PadStagePanel';
 import type { PadPackInfo } from '../utils/padPacks';
-import { effectivePadNoteIndex, isPadOnlySong, noteIndexToLabel } from '../utils/padSong';
+import { isPadOnlySong } from '../utils/padSong';
 import { SECTION_TEMPLATES } from '../utils/sectionTemplates';
 import { MenuItem, MenuLabel, PopoverMenu } from './ui/Menu';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/Dialog';
@@ -107,15 +107,6 @@ interface SetlistPageViewProps {
   onSetShowClearConfirm?: (open: boolean) => void;
 }
 
-function formatTransposedKeyLabel(keySignature: string | undefined, pitchSemitones: number): string {
-  const safe = (keySignature ?? '').trim();
-  const isMinor = /(?:minor|min)$/i.test(safe) || /^[A-G][#b♯♭]?m\b/i.test(safe);
-  const root = noteIndexToLabel(effectivePadNoteIndex(safe, pitchSemitones));
-  const label = isMinor ? `${root}m` : root;
-  if (pitchSemitones === 0) return label;
-  return `${label} ${pitchSemitones > 0 ? '+' : ''}${pitchSemitones}`;
-}
-
 function songDuration(song: SongProject): number {
   if (isPadOnlySong(song)) return 0;
   return song.durationSec || ((song.totalBars || 24) * (song.beatsPerBar || 4) * 60) / (song.bpm || 120);
@@ -140,7 +131,7 @@ export const SetlistHeaderActions: React.FC<SetlistHeaderActionsProps> = ({
   onOpenOutputLevel,
 }) => {
   const pitch = project?.pitchSemitones ?? 0;
-  const transposedLabel = formatTransposedKeyLabel(project?.keySignature, pitch);
+  const pitchLabel = pitch > 0 ? `+${pitch}` : String(pitch);
 
   return (
     <div className="flex items-center gap-1.5 shrink-0">
@@ -167,16 +158,16 @@ export const SetlistHeaderActions: React.FC<SetlistHeaderActionsProps> = ({
             onClick={() => {
               if (pitch !== 0) onChangePitch(0);
             }}
-            className={`min-w-[3.4ch] px-1 text-center text-xs tabular-nums font-medium whitespace-nowrap ${
+            className={`min-w-[2.6ch] px-1 text-center text-xs tabular-nums font-medium whitespace-nowrap ${
               pitch !== 0 ? 'text-[var(--lt-accent)] cursor-pointer hover:underline' : 'text-neutral-200 cursor-default'
             }`}
             title={
               pitch === 0
-                ? `Tono original (${project.keySignature || '—'})`
-                : `${project.keySignature || '—'} (${pitch > 0 ? '+' : ''}${pitch} st) · Clic para volver al original`
+                ? 'Tono original (0 semitonos)'
+                : `Transposición: ${pitchLabel} semitonos · Clic para volver a 0`
             }
           >
-            {transposedLabel}
+            {pitchLabel}
           </button>
           <button
             type="button"
