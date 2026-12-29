@@ -9,7 +9,6 @@ import {
   ListPlus,
   ListMinus,
   Zap,
-  HardDrive,
   Edit3,
   Check,
   Plus,
@@ -58,9 +57,8 @@ function resolveSongCacheState(proj: SongProject, desktop: boolean) {
   const cachedCount = info?.cachedCount ?? (isReady ? proj.tracks.length : 0);
   const totalCount = info?.totalCount ?? proj.tracks.length;
   const isPartial = !isReady && cachedCount > 0 && cachedCount < totalCount;
-  const sizeMB = audioEngine.getProjectPcmEstimatedMB(proj);
   const lastError = desktop ? nativeAudioEngine.getLastCacheError(proj.id) : null;
-  return { isImporting, importPercent: importing?.percent ?? 0, isReady, isPartial, cachedCount, totalCount, sizeMB, lastError };
+  return { isImporting, importPercent: importing?.percent ?? 0, isReady, isPartial, cachedCount, totalCount, lastError };
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -160,7 +158,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </p>
           </div>
           <div className="text-xs text-[var(--lt-mut)] tabular-nums">
-            {counts.setlist} en el Setlist · {counts.all - counts.uncached} con caché lista
+            {counts.setlist} en el Setlist · {counts.all - counts.uncached} listas
           </div>
         </div>
 
@@ -210,7 +208,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               [
                 ['all', `Todas (${counts.all})`],
                 ['setlist', `En setlist (${counts.setlist})`],
-                ['uncached', `Sin caché (${counts.uncached})`],
+                ['uncached', `Sin preparar (${counts.uncached})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -352,8 +350,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           {!cache.isReady && proj.tracks.length > 0 && (
                             <MenuItem
                               icon={Zap}
-                              label="Generar caché"
-                              title="Generar la caché PCM nativa de esta canción"
+                              label="Preparar audio"
+                              title="Preparar las pistas de esta canción para reproducirlas sin esperas"
                               onSelect={() => onOptimizeProject(proj)}
                             />
                           )}
@@ -399,29 +397,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {cache.isImporting ? (
                           <span className="lt-library-badge" data-tone="busy">
                             <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                            <span>Caché {cache.importPercent}%</span>
+                            <span>Preparando {cache.importPercent}%</span>
                           </span>
                         ) : cache.isReady ? (
                           <span
-                            title={
-                              cache.sizeMB > 0
-                                ? `Caché lista en disco (${cache.sizeMB} MB). Carga instantánea.`
-                                : 'Caché lista en disco.'
-                            }
+                            title="Lista para reproducir sin esperas."
                             className="lt-library-badge"
                             data-tone="ready"
                           >
-                            <HardDrive className="w-3 h-3" aria-hidden="true" />
-                            <span>{cache.sizeMB > 0 ? `PCM · ${cache.sizeMB} MB` : 'PCM listo'}</span>
+                            <span>Lista</span>
                           </span>
                         ) : cache.lastError ? (
                           <span title={cache.lastError} className="lt-library-badge" data-tone="error">
                             <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                            <span>Error caché</span>
+                            <span>Error al preparar</span>
                           </span>
                         ) : cache.isPartial ? (
                           <span
-                            title={`${cache.cachedCount} de ${cache.totalCount} pistas cacheadas`}
+                            title={`${cache.cachedCount} de ${cache.totalCount} pistas preparadas`}
                             className="lt-library-badge"
                             data-tone="warn"
                           >
@@ -434,10 +427,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             type="button"
                             onClick={() => onOptimizeProject(proj)}
                             className="lt-library-badge lt-library-badge-btn"
-                            title="Pulsa para generar la caché nativa de esta canción"
+                            title="Pulsa para preparar el audio de esta canción"
                           >
                             <Zap className="w-3 h-3" aria-hidden="true" />
-                            <span>Generar caché</span>
+                            <span>Preparar audio</span>
                           </button>
                         )}
                       </div>

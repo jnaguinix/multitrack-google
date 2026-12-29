@@ -36,6 +36,8 @@ interface Props {
   onTestOutput: (channels: number[]) => void;
   /** Canal actualmente en prueba (`null` si no hay tono sonando). */
   testingChannel: number | null;
+  /** Cuando se incrusta dentro de la página «Salidas», omite el título y divisor superiores duplicados. */
+  embedded?: boolean;
 }
 
 /**
@@ -52,6 +54,7 @@ export const AudioRoutingPanel: React.FC<Props> = ({
   isPlaying,
   onTestOutput,
   testingChannel,
+  embedded = false,
 }) => {
   const baseId = useId();
   const [info, setInfo] = useState<RoutingInfo | null>(null);
@@ -358,13 +361,18 @@ export const AudioRoutingPanel: React.FC<Props> = ({
   };
 
   return (
-    <section className="space-y-2 border-t border-neutral-800 pt-2.5" aria-label="Ruteo de salidas">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-neutral-100">Ruteo de salidas</h3>
-        <span className="text-[11px] text-neutral-400 tabular-nums">
-          {info.channels} {info.channels === 1 ? 'salida disponible' : 'salidas disponibles'}
-        </span>
-      </div>
+    <section
+      className={embedded ? 'space-y-3' : 'space-y-2 border-t border-neutral-800 pt-2.5'}
+      aria-label="Ruteo de salidas"
+    >
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-neutral-100">Ruteo de salidas</h3>
+          <span className="text-[11px] text-neutral-400 tabular-nums">
+            {info.channels} {info.channels === 1 ? 'salida disponible' : 'salidas disponibles'}
+          </span>
+        </div>
+      )}
 
       {info.stale && (
         <p className="flex items-start gap-1.5 text-xs text-amber-300">

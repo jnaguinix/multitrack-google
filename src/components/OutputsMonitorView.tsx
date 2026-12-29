@@ -1,5 +1,14 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Play, RefreshCw, Sliders, Volume2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Headphones,
+  Info,
+  Music2,
+  Play,
+  RefreshCw,
+  Settings2,
+  Volume2,
+} from 'lucide-react';
 import type { SongProject, TransportState } from '../types/project';
 import type { OutputLevelSettings } from '../utils/outputLevelPolicy';
 import { useLiveMeters } from '../audio/liveMeters';
@@ -9,14 +18,18 @@ import {
   formatDbReadout,
   linearToDb,
   sourcesForOutputBlock,
+  type OutputFeedSource,
 } from '../utils/outputMonitor';
 import {
   categoryMeta,
   formatBlockLabel,
   isCueCategory,
+  isMusicCategory,
+  trackRouteCategory,
   type OutputBlock,
   type RoutingInfo,
 } from '../../desktop/frontend/routingModel';
+import { AudioRoutingPanel } from '../../desktop/frontend/AudioRoutingPanel';
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -44,6 +57,23 @@ interface OutputsMonitorViewProps {
 
 const DB_TICKS = [-48, -24, -12, -6, 0] as const;
 
+type BlockRole = 'mixed' | 'cue' | 'music' | 'empty';
+
+function classifyBlockRole(block: OutputBlock): { role: BlockRole; summary: string } {
+  if (block.items.length === 0) {
+    return { role: 'empty', summary: 'Libre · sin sonido asignado' };
+  }
+  const hasMusic = block.items.some(isMusicCategory);
+  const hasCue = block.items.some(isCueCategory);
+  if (hasMusic && hasCue) {
+    return { role: 'mixed', summary: 'Todo mezclado (música, click y guía)' };
+  }
+  if (hasCue) {
+    return { role: 'cue', summary: 'Solo auriculares (click, guía o monitor)' };
+  }
+  return { role: 'music', summary: 'Música para el público' };
+}
+
 const ChannelMeterBar: React.FC<{
   label: string;
   linear: number;
@@ -57,9 +87,9 @@ const ChannelMeterBar: React.FC<{
   const peakClip = clipped || linear >= 1.0;
 
   return (
-    <div className="flex items-center gap-2.5">
-      <span className="w-16 shrink-0 text-xs font-mono text-[var(--lt-mut)]">{label}</span>
-      <div className="relative flex-1 h-4 rounded-md bg-[var(--lt-meter-bg)] border border-[var(--lt-line)] overflow-hidden">
+    <div className="flex items-center gap-3">
+      <span className="w-16 shrink-0 text-xs font-medium text-[var(--lt-mut)] tabular-nums">{label}</span>
+      <div className="relative flex-1 h-5 rounded-md bg-[var(--lt-meter-bg)] border border-[var(--lt-line)] overflow-hidden">
         <div
           className="h-full transition-[width] duration-75 ease-out rounded-r-sm"
           style={{
@@ -79,7 +109,7 @@ const ChannelMeterBar: React.FC<{
           <span
             className="pointer-events-none absolute inset-y-0 w-0.5 bg-[var(--lt-solo)] shadow-[0_0_6px_rgba(232,186,104,0.65)]"
             style={{ left: `${ceilingPct.toFixed(1)}%` }}
-            title={`Techo de música: ${ceilingDb} dB`}
+            title={`Límite automático de música: ${ceilingDb} dB`}
           />
         )}
       </div>
@@ -90,16 +120,13 @@ const ChannelMeterBar: React.FC<{
       >
         {formatDbReadout(linear)} dB
       </span>
-      <span
-        className={`w-11 shrink-0 text-center text-xs font-mono font-semibold rounded px-1 py-0.5 ${
-          peakClip
-            ? 'bg-[var(--lt-meter-clip)]/20 text-[var(--lt-meter-clip)] border border-[var(--lt-meter-clip)]/50'
-            : 'bg-transparent text-transparent border border-transparent select-none'
-        }`}
-        aria-hidden={!peakClip}
-      >
-        CLIP
-      </span>
+      {peakClip ? (
+        <span className="w-11 shrink-0 text-center text-[11px] font-mono font-semibold rounded px-1 py-0.5 bg-[var(--lt-meter-clip)]/20 text-[var(--lt-meter-clip)] border border-[var(--lt-meter-clip)]/50">
+          CLIP
+        </span>
+      ) : (
+        <span className="w-11 shrink-0" aria-hidden="true" />
+      )}
     </div>
   );
 };
@@ -127,15 +154,15 @@ const OutputBlockMeters = memo(function OutputBlockMeters({
       {channels.map((ch, idx) => (
         <ChannelMeterBar
           key={ch}
-          label={isStereo ? (idx === 0 ? `Out ${ch + 1} L` : `Out ${ch + 1} R`) : `Out ${ch + 1}`}
+          label={isStereo ? (idx === 0 ? `Izq. (${ch + 1})` : `Der. (${ch + 1})`) : `Canal ${ch + 1}`}
           linear={outputs[ch] ?? 0}
           clipped={Boolean(clips[ch])}
           ceilingDb={ceilingDb}
         />
       ))}
-      <div className="flex items-center gap-2.5 pt-0.5">
+      <div className="flex items-center gap-3 pt-0.5">
         <span className="w-16 shrink-0" />
-        <div className="flex-1 flex justify-between text-xs font-mono text-[var(--lt-mut)] select-none">
+        <div className="flex-1 flex justify-between text-[11px] font-mono text-[var(--lt-mut)] select-none">
           {DB_TICKS.map((tick) => (
             <span key={tick}>{tick === 0 ? '0 dB' : tick}</span>
           ))}
@@ -146,6 +173,33 @@ const OutputBlockMeters = memo(function OutputBlockMeters({
     </div>
   );
 });
+
+const SourcePill: React.FC<{ src: OutputFeedSource; tone: 'music' | 'cue' }> = ({ src, tone }) => (
+  <span
+    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs border transition-opacity ${
+      src.muted
+        ? 'bg-[var(--lt-bg)] border-[var(--lt-line)] text-[var(--lt-mut)] opacity-55 line-through'
+        : tone === 'cue'
+          ? 'bg-[var(--lt-solo)]/12 border-[var(--lt-solo)]/30 text-[var(--lt-solo)]'
+          : 'bg-[var(--lt-strip)] border-[var(--lt-line)] text-[var(--lt-text)]'
+    }`}
+  >
+    <span>{src.label}</span>
+    {src.badge && (
+      <span
+        className={`text-[11px] font-semibold px-1 rounded ${
+          src.badge === 'Int.'
+            ? 'bg-[var(--lt-solo)]/25 text-[var(--lt-solo)]'
+            : src.badge === 'Aur.'
+              ? 'bg-[var(--lt-accent)]/20 text-[var(--lt-accent)]'
+              : 'bg-[var(--lt-raised)] text-[var(--lt-text)]'
+        }`}
+      >
+        {src.badge}
+      </span>
+    )}
+  </span>
+);
 
 export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
   project,
@@ -194,7 +248,7 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
     return () => window.removeEventListener('omnitracks:audio-changed', onChanged);
   }, [loadOutputsInfo]);
 
-  // Refresco ligero solo de contadores de salud (1 s); nunca consulta `audio_get_playback_state`
+  // Refresco ligero solo de cortes de audio (1 s); nunca consulta `audio_get_playback_state`
   // para no interferir con el vaciado de picos del sondeo principal de NativeAudioEngine.
   useEffect(() => {
     if (!invoke) return;
@@ -214,16 +268,17 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
 
   const waitMs = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-  const handleTestOutput = async (block: OutputBlock) => {
-    if (!invoke || !routing || transport.isPlaying || block.channels.length === 0) return;
+  const handleTestChannels = async (channels: number[]) => {
+    if (!invoke || !routing || transport.isPlaying || channels.length === 0) return;
     const runId = ++testRunIdRef.current;
     const targetHost = routing.host || config?.host || 'WASAPI';
     const targetDevice = routing.deviceName ?? config?.deviceName ?? null;
+    const label = formatBlockLabel({ channels });
     try {
-      if (block.channels.length >= 2) {
-        const [chL, chR] = block.channels;
+      if (channels.length >= 2) {
+        const [chL, chR] = channels;
         setTestingChannel(chL);
-        setTestNotice(`Probando Salida ${chL + 1} (Izq., 440 Hz)…`);
+        setTestNotice(`Probando canal izquierdo (${chL + 1})…`);
         await invoke('audio_test_tone', {
           host: targetHost,
           deviceName: targetDevice,
@@ -235,7 +290,7 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
         if (testRunIdRef.current !== runId) return;
 
         setTestingChannel(chR);
-        setTestNotice(`Probando Salida ${chR + 1} (Der., 523 Hz)…`);
+        setTestNotice(`Probando canal derecho (${chR + 1})…`);
         await invoke('audio_test_tone', {
           host: targetHost,
           deviceName: targetDevice,
@@ -247,11 +302,11 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
         if (testRunIdRef.current !== runId) return;
 
         setTestingChannel(null);
-        setTestNotice(`Barrido completado en ${formatBlockLabel(block)}.`);
+        setTestNotice(`Prueba completada en ${label}.`);
       } else {
-        const ch = block.channels[0];
+        const ch = channels[0];
         setTestingChannel(ch);
-        setTestNotice(`Probando Salida ${ch + 1} (440 Hz)…`);
+        setTestNotice(`Enviando tono de prueba a ${label}…`);
         await invoke('audio_test_tone', {
           host: targetHost,
           deviceName: targetDevice,
@@ -263,7 +318,7 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
         if (testRunIdRef.current !== runId) return;
 
         setTestingChannel(null);
-        setTestNotice(`Tono completado en Salida ${ch + 1}.`);
+        setTestNotice(`Prueba completada en ${label}.`);
       }
     } catch (err) {
       if (testRunIdRef.current !== runId) return;
@@ -277,26 +332,33 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
     return routing.profiles.find((p) => p.id === routing.config.activeProfileId)?.name ?? null;
   }, [routing]);
 
+  const cueTrackIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!project) return set;
+    for (const t of project.tracks) {
+      if (isCueCategory(trackRouteCategory(t))) set.add(t.id);
+    }
+    return set;
+  }, [project]);
+
   const blocks = routing?.config.blocks ?? [];
+  const underruns = stats?.underruns ?? 0;
 
   return (
-    <div className="flex-1 overflow-y-auto px-5 py-3 space-y-3">
-      {/* Cabecera: interfaz activa, salud del motor y acciones rápidas */}
-      <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl bg-studio-panel border border-studio-line px-4 py-2.5">
+    <div className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+      {/* Cabecera clara y sin jerga técnica */}
+      <header className="flex items-center justify-between gap-3 flex-wrap rounded-xl bg-studio-panel border border-studio-line px-4 py-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[var(--lt-strip)] border border-[var(--lt-line)] flex items-center justify-center text-[var(--lt-accent)] shrink-0">
+          <div className="w-10 h-10 rounded-lg bg-[var(--lt-strip)] border border-[var(--lt-line)] flex items-center justify-center text-[var(--lt-accent)] shrink-0">
             <Volume2 size={18} aria-hidden="true" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-sm font-semibold text-[var(--lt-text)] truncate">
+              <h1 className="text-sm sm:text-base font-semibold text-[var(--lt-text)] truncate">
                 {routing?.deviceName || config?.deviceName || 'Dispositivo predeterminado'}
               </h1>
-              <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-[var(--lt-strip)] border border-[var(--lt-line)] text-[var(--lt-text)]">
-                {routing?.host || config?.host || 'WASAPI'}
-              </span>
               {routing && (
-                <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-[var(--lt-accent)]/12 border border-[var(--lt-accent)]/35 text-[var(--lt-accent)]">
+                <span className="px-2 py-0.5 rounded-full text-xs bg-[var(--lt-accent)]/12 border border-[var(--lt-accent)]/35 text-[var(--lt-accent)] tabular-nums">
                   {routing.channels} {routing.channels === 1 ? 'salida' : 'salidas'}
                 </span>
               )}
@@ -306,20 +368,24 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-3 mt-1 text-xs font-mono text-[var(--lt-mut)] flex-wrap">
-              <span>{transport.isPlaying ? '● En reproducción' : '○ En pausa'}</span>
-              {stats && (
-                <>
-                  <span className={stats.underruns > 0 ? 'text-[var(--lt-solo)]' : ''}>
-                    Underruns: {stats.underruns}
-                  </span>
-                  <span className={(stats.limitedSamples ?? 0) > 0 ? 'text-[var(--lt-solo)]' : ''}>
-                    Limitador: {stats.limitedSamples ?? 0}
-                  </span>
-                  {stats.maxCallbackDurationUs > 0 && (
-                    <span>Callback máx.: {(stats.maxCallbackDurationUs / 1000).toFixed(2)} ms</span>
-                  )}
-                </>
+            <div className="flex items-center gap-3 mt-1 text-xs text-[var(--lt-mut)] flex-wrap">
+              <span className={transport.isPlaying ? 'text-[var(--lt-accent)]' : ''}>
+                {transport.isPlaying ? '● Reproduciendo en vivo' : '○ En espera'}
+              </span>
+              {testNotice && (
+                <span role="status" className="text-[var(--lt-text)]">
+                  · {testNotice}
+                </span>
+              )}
+              {underruns > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenAudioSettings}
+                  className="inline-flex items-center gap-1 text-[var(--lt-solo)] hover:underline cursor-pointer"
+                >
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  <span>Cortes de audio detectados ({underruns}) · revisar ajustes</span>
+                </button>
               )}
             </div>
           </div>
@@ -341,12 +407,12 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
               onClick={onOpenAudioSettings}
               className="lt-control inline-flex items-center gap-1.5 text-xs"
             >
-              <Sliders size={12} aria-hidden="true" />
-              <span>Editar ruteo</span>
+              <Settings2 size={12} aria-hidden="true" />
+              <span>Cambiar dispositivo</span>
             </button>
           )}
         </div>
-      </div>
+      </header>
 
       {error && (
         <div role="alert" className="rounded-lg bg-[var(--lt-solo)]/10 border border-[var(--lt-solo)]/35 px-3 py-2 text-xs text-[var(--lt-solo)] flex items-center gap-2">
@@ -366,151 +432,233 @@ export const OutputsMonitorView: React.FC<OutputsMonitorViewProps> = ({
         </div>
       )}
 
-      {testNotice && (
-        <p role="status" className="text-xs text-[var(--lt-mut)]">
-          {testNotice}
-        </p>
-      )}
-
-      {/* Rejilla de salidas físicas reales */}
       {!invoke ? (
         <div className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-8 text-center text-sm text-[var(--lt-mut)]">
           El monitoreo de salidas físicas solo está disponible en la aplicación de escritorio.
         </div>
-      ) : blocks.length === 0 ? (
-        <div className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-8 text-center text-sm text-[var(--lt-mut)]">
-          {loading ? 'Consultando salidas de la interfaz…' : 'No se detectaron salidas configuradas para el dispositivo actual.'}
-        </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {blocks.map((block) => {
-            const label = formatBlockLabel(block);
-            const isStereo = block.channels.length === 2;
-            const isTesting = testingChannel !== null && block.channels.includes(testingChannel);
-            const sources = sourcesForOutputBlock(block, blocks, project);
-            const hasCueOnly = block.items.length > 0 && block.items.every(isCueCategory);
-            const blockCeilingDb =
-              outputLevelSettings?.enabled && block.items.some((c) => !isCueCategory(c))
-                ? outputLevelSettings.ceilingDb
-                : null;
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_400px] gap-4 items-start">
+          {/* Columna principal: medidores y pistas que salen por cada canal */}
+          <div className="min-w-0 space-y-3">
+            {blocks.length === 0 ? (
+              <div className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-8 text-center text-sm text-[var(--lt-mut)]">
+                {loading ? 'Consultando salidas del dispositivo…' : 'No se detectaron salidas en el dispositivo actual.'}
+              </div>
+            ) : (
+              <div className={blocks.length === 1 ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
+                {blocks.map((block) => {
+                  const label = formatBlockLabel(block);
+                  const isStereo = block.channels.length === 2;
+                  const isTesting = testingChannel !== null && block.channels.includes(testingChannel);
+                  const { role, summary } = classifyBlockRole(block);
+                  const sources = sourcesForOutputBlock(block, blocks, project);
+                  const cueSources = sources.filter(
+                    (s) => s.badge === 'Aur.' || s.badge === 'Int.' || s.badge === 'Click' || cueTrackIds.has(s.id)
+                  );
+                  const musicSources = sources.filter(
+                    (s) => !(s.badge === 'Aur.' || s.badge === 'Int.' || s.badge === 'Click' || cueTrackIds.has(s.id))
+                  );
+                  const blockCeilingDb =
+                    outputLevelSettings?.enabled && block.items.some(isMusicCategory)
+                      ? outputLevelSettings.ceilingDb
+                      : null;
 
-            return (
-              <section
-                key={block.channels.join('-')}
-                aria-label={label}
-                className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-3.5 space-y-2.5 flex flex-col justify-between"
-              >
-                <div className="space-y-2.5">
-                  {/* Encabezado de la salida */}
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Activity
-                        size={14}
-                        className={hasCueOnly ? 'text-[var(--lt-solo)]' : 'text-[var(--lt-accent)]'}
-                        aria-hidden="true"
-                      />
-                      <h2 className="text-sm font-semibold text-[var(--lt-text)]">{label}</h2>
-                      <span className="px-2 py-0.5 rounded-md text-xs bg-[var(--lt-strip)] border border-[var(--lt-line)] text-[var(--lt-mut)]">
-                        {isStereo ? 'Estéreo' : 'Mono'}
-                      </span>
-                      {blockCeilingDb !== null && (
-                        <span className="px-2 py-0.5 rounded-md text-xs font-mono bg-[var(--lt-solo)]/12 border border-[var(--lt-solo)]/35 text-[var(--lt-solo)]">
-                          Techo {Math.round(blockCeilingDb)} dB
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleTestOutput(block)}
-                      disabled={transport.isPlaying || testingChannel !== null}
-                      title={
-                        transport.isPlaying
-                          ? 'Detén la reproducción para enviar un tono de prueba'
-                          : isStereo
-                            ? 'Enviar barrido de prueba Izquierda → Derecha'
-                            : 'Enviar tono de prueba de 440 Hz'
-                      }
-                      className="lt-control inline-flex items-center gap-1.5 text-xs"
+                  return (
+                    <section
+                      key={block.channels.join('-')}
+                      aria-label={label}
+                      className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-4 space-y-4"
                     >
-                      <Play size={12} className={isTesting ? 'animate-pulse text-[var(--lt-solo)]' : ''} aria-hidden="true" />
-                      <span>{isTesting ? 'Probando…' : 'Probar'}</span>
-                    </button>
-                  </div>
-
-                  {/* Vúmetros en vivo por canal físico */}
-                  <OutputBlockMeters
-                    channels={block.channels}
-                    isPlaying={transport.isPlaying}
-                    ceilingDb={blockCeilingDb}
-                  />
-
-                  {/* Etiquetas de categorías ruteadas */}
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {block.items.length === 0 ? (
-                      <span className="text-xs text-[var(--lt-mut)] italic">Salida libre (sin instrumentos asignados)</span>
-                    ) : (
-                      block.items.map((cat) => {
-                        const meta = categoryMeta(cat);
-                        const cue = isCueCategory(cat);
-                        return (
-                          <span
-                            key={cat}
-                            className={`px-2 py-0.5 rounded-md text-xs font-medium border ${
-                              cue
+                      {/* Encabezado de la salida con propósito claro */}
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div
+                            className={`mt-0.5 w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                              role === 'cue'
                                 ? 'bg-[var(--lt-solo)]/12 border-[var(--lt-solo)]/30 text-[var(--lt-solo)]'
-                                : 'bg-[var(--lt-accent)]/10 border-[var(--lt-accent)]/25 text-[var(--lt-accent)]'
+                                : role === 'empty'
+                                  ? 'bg-[var(--lt-strip)] border-[var(--lt-line)] text-[var(--lt-mut)]'
+                                  : 'bg-[var(--lt-accent)]/12 border-[var(--lt-accent)]/30 text-[var(--lt-accent)]'
                             }`}
                           >
-                            {meta.label}
-                          </span>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
+                            {role === 'cue' ? (
+                              <Headphones size={15} aria-hidden="true" />
+                            ) : (
+                              <Music2 size={15} aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h2 className="text-sm sm:text-base font-semibold text-[var(--lt-text)]">{label}</h2>
+                              <span className="px-2 py-0.5 rounded-md text-xs bg-[var(--lt-strip)] border border-[var(--lt-line)] text-[var(--lt-mut)]">
+                                {isStereo ? 'Estéreo' : 'Mono'}
+                              </span>
+                              {blockCeilingDb !== null && (
+                                <span
+                                  className="px-2 py-0.5 rounded-md text-xs font-mono bg-[var(--lt-solo)]/12 border border-[var(--lt-solo)]/35 text-[var(--lt-solo)]"
+                                  title="Tope automático de volumen para evitar distorsión en la salida de música"
+                                >
+                                  Límite {Math.round(blockCeilingDb)} dB
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[var(--lt-mut)] mt-0.5">{summary}</p>
+                          </div>
+                        </div>
 
-                {/* Pistas activas de la canción montada que salen por aquí */}
-                <div className="border-t border-[var(--lt-line)] pt-2.5">
-                  <div className="text-xs uppercase tracking-wider text-[var(--lt-mut)] mb-1.5">
-                    {project ? `En «${project.title}»` : 'Sin canción montada'}
-                  </div>
-                  {sources.length === 0 ? (
-                    <p className="text-xs text-[var(--lt-mut)]">
-                      {project ? 'Ninguna pista de esta canción sale por aquí.' : 'Carga una canción para ver qué pistas salen por este canal.'}
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {sources.map((src) => (
-                        <span
-                          key={src.id}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs border ${
-                            src.muted
-                              ? 'bg-[var(--lt-bg)] border-[var(--lt-line)] text-[var(--lt-mut)] opacity-60 line-through'
-                              : 'bg-[var(--lt-strip)] border-[var(--lt-line)] text-[var(--lt-text)]'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => void handleTestChannels(block.channels)}
+                          disabled={transport.isPlaying || testingChannel !== null}
+                          title={
+                            transport.isPlaying
+                              ? 'Detén la reproducción para enviar un tono de prueba'
+                              : isStereo
+                                ? 'Enviar barrido de prueba Izquierda → Derecha'
+                                : 'Enviar un tono breve para identificar esta salida'
+                          }
+                          className="lt-control inline-flex items-center gap-1.5 text-xs shrink-0"
                         >
-                          <span>{src.label}</span>
-                          {src.badge && (
-                            <span
-                              className={`text-xs font-semibold px-1 rounded ${
-                                src.badge === 'Int.'
-                                  ? 'bg-[var(--lt-solo)]/20 text-[var(--lt-solo)]'
-                                  : src.badge === 'Aur.'
-                                    ? 'bg-[var(--lt-accent)]/18 text-[var(--lt-accent)]'
-                                    : 'bg-[var(--lt-raised)] text-[var(--lt-text)]'
-                              }`}
-                            >
-                              {src.badge}
+                          <Play size={12} className={isTesting ? 'animate-pulse text-[var(--lt-solo)]' : ''} aria-hidden="true" />
+                          <span>{isTesting ? 'Probando…' : 'Probar'}</span>
+                        </button>
+                      </div>
+
+                      {/* Aviso amigable cuando música y click/guía comparten salida */}
+                      {role === 'mixed' && (
+                        <div className="flex items-start gap-2 rounded-lg bg-[var(--lt-solo)]/8 border border-[var(--lt-solo)]/25 px-3 py-2 text-xs text-[var(--lt-solo)]">
+                          <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            El click y la guía salen juntos con la música por esta salida. Si conectas una interfaz de audio con 2 o más salidas, podrás mandarlos aparte a tus auriculares.
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Vúmetros en vivo por canal físico */}
+                      <div className="space-y-1">
+                        <div className="text-[11px] uppercase tracking-wider text-[var(--lt-mut)]">
+                          Nivel en vivo
+                        </div>
+                        <OutputBlockMeters
+                          channels={block.channels}
+                          isPlaying={transport.isPlaying}
+                          ceilingDb={blockCeilingDb}
+                        />
+                      </div>
+
+                      {/* Qué grupos tiene asignados esta salida */}
+                      {block.items.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {block.items.map((cat) => {
+                            const meta = categoryMeta(cat);
+                            const cue = isCueCategory(cat);
+                            return (
+                              <span
+                                key={cat}
+                                className={`px-2 py-0.5 rounded-md text-xs font-medium border ${
+                                  cue
+                                    ? 'bg-[var(--lt-solo)]/12 border-[var(--lt-solo)]/30 text-[var(--lt-solo)]'
+                                    : 'bg-[var(--lt-accent)]/10 border-[var(--lt-accent)]/25 text-[var(--lt-accent)]'
+                                }`}
+                              >
+                                {meta.label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Pistas activas de la canción montada, separadas por Música vs Click/Guía */}
+                      <div className="border-t border-[var(--lt-line)] pt-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[var(--lt-mut)]">
+                            {project ? `Qué suena en «${project.title}»` : 'Sin canción abierta'}
+                          </span>
+                          {sources.length > 0 && (
+                            <span className="text-xs text-[var(--lt-mut)] tabular-nums">
+                              {sources.length} {sources.length === 1 ? 'pista' : 'pistas'}
                             </span>
                           )}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            );
-          })}
+                        </div>
+
+                        {sources.length === 0 ? (
+                          <p className="text-xs text-[var(--lt-mut)]">
+                            {project
+                              ? 'Ninguna pista de esta canción sale por aquí.'
+                              : 'Abre una canción para ver qué pistas salen por este canal.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {musicSources.length > 0 && (
+                              <div className="space-y-1">
+                                {cueSources.length > 0 && (
+                                  <div className="text-[11px] uppercase tracking-wider text-[var(--lt-mut)]">
+                                    Música ({musicSources.length})
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap gap-1.5">
+                                  {musicSources.map((src) => (
+                                    <SourcePill key={src.id} src={src} tone="music" />
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {cueSources.length > 0 && (
+                              <div className="space-y-1">
+                                {musicSources.length > 0 && (
+                                  <div className="text-[11px] uppercase tracking-wider text-[var(--lt-solo)]/90">
+                                    Click y guía ({cueSources.length})
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap gap-1.5">
+                                  {cueSources.map((src) => (
+                                    <SourcePill key={src.id} src={src} tone="cue" />
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Columna lateral: configurar salidas sin salir de la página */}
+          <aside
+            aria-label="Configurar salidas"
+            className="rounded-xl bg-[var(--lt-panel)] border border-[var(--lt-line)] p-4 space-y-3"
+          >
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--lt-text)]">Configurar salidas</h2>
+              <p className="text-xs text-[var(--lt-mut)] mt-0.5">
+                Decide qué instrumentos, click o guía salen por cada canal y guarda perfiles para tu equipo.
+              </p>
+            </div>
+
+            {routing && routing.channels === 1 && (
+              <div className="rounded-lg bg-[var(--lt-strip)] border border-[var(--lt-line)] p-3 text-xs text-[var(--lt-mut)] space-y-1">
+                <p className="font-medium text-[var(--lt-text)]">¿Cómo separar el click y la guía?</p>
+                <p>
+                  Este dispositivo solo tiene 1 salida. Para enviar la música al público y el click/guía a tus auriculares, conecta una interfaz de audio con 2 o más salidas.
+                </p>
+              </div>
+            )}
+
+            <AudioRoutingPanel
+              invoke={invoke}
+              host={routing?.host || config?.host || 'WASAPI'}
+              deviceName={routing?.deviceName ?? config?.deviceName ?? null}
+              isPlaying={transport.isPlaying}
+              onTestOutput={(channels) => void handleTestChannels(channels)}
+              testingChannel={testingChannel}
+              embedded
+            />
+          </aside>
         </div>
       )}
     </div>
