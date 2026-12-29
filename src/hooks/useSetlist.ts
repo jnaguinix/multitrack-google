@@ -394,7 +394,7 @@ export function useSetlist({
     if (from === -1 || from === cur) return;
     const to = cur === -1 ? 0 : from > cur ? cur + 1 : cur;
     if (from !== to) handleReorderSetlist(from, to);
-    showToast(`"${setlistQueue[from].title}" sonará a continuación`);
+    showToast(`"${setlistQueue[from].title}" quedó siguiente`);
   };
 
   const handleMoveInSetlist = (projectId: string, direction: 'up' | 'down') => {

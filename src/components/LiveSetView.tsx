@@ -19,6 +19,7 @@ import { drawSectionWaveBars, getSongWaveformPeaks } from '../utils/songWaveform
 import { isPadOnlySong, noteIndexToLabel, parseKeyToNoteIndex, subdivisionBadge } from '../utils/padSong';
 import type { PadPackInfo } from '../utils/padPacks';
 import { PadStagePanel } from './PadStagePanel';
+import { resolveTransition, TRANSITION_LABELS } from '../utils/setlistTransition';
 import { formatWindowBadge, type OutputLevelSettings } from '../utils/outputLevelPolicy';
 
 /**
@@ -518,6 +519,35 @@ export const LiveSetView: React.FC<LiveSetViewProps> = ({
                 </option>
               ))}
             </select>
+            {(() => {
+              if (!nextSong) {
+                return (
+                  <p className="text-xs text-[var(--lt-mut)] mt-2 leading-relaxed">
+                    Fin del Setlist al terminar esta canción.
+                  </p>
+                );
+              }
+              const effectiveMode = resolveTransition(project, setlistTransitionMode);
+              const isOverride = Boolean(project?.transitionToNext);
+              const nextStatus = songStatus(nextSong);
+              if (isOverride || (effectiveMode === 'auto-play' && nextStatus !== 'ready')) {
+                return (
+                  <div className="text-xs mt-2 leading-relaxed space-y-1">
+                    {isOverride && (
+                      <p className="text-[var(--lt-accent)]">
+                        Regla de esta canción: {TRANSITION_LABELS[effectiveMode]}
+                      </p>
+                    )}
+                    {effectiveMode === 'auto-play' && nextStatus !== 'ready' && (
+                      <p className="text-amber-300">
+                        Si «{nextSong.title}» sigue sin caché, no arrancará sola.
+                      </p>
+                    )}
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <p className="text-xs text-[var(--lt-mut)] mt-2 leading-relaxed">
               Mientras suena una canción, haz clic en otra para ponerla como siguiente.
             </p>

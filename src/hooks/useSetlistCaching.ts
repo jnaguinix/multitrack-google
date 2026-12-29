@@ -17,22 +17,12 @@ interface Deps {
 export function useSetlistCaching({ setlistQueue, currentProjectId, isActivatingProject, isDesktopApp }: Deps) {
   const [ramCacheVersion, setRamCacheVersion] = useState<number>(0);
 
-  // Subscribe to RAM cache status updates to refresh Setlist card badges
+  // `audioEngine` y `nativeAudioEngine` son la misma instancia: una sola suscripción basta para redibujar las fichas.
   useEffect(() => {
-    const unsubscribeCache = audioEngine.subscribeCache(() => {
+    return audioEngine.subscribeCache(() => {
       setRamCacheVersion((v) => v + 1);
     });
-    return unsubscribeCache;
   }, []);
-
-  // Escritorio: la caché PCM nativa avisa por nativeAudioEngine (no por audioEngine). Sin esta
-  // suscripción las tarjetas del setlist y de En vivo no se redibujan al avanzar/terminar la generación.
-  useEffect(() => {
-    if (!isDesktopApp) return;
-    return nativeAudioEngine.subscribeCache(() => {
-      setRamCacheVersion((v) => v + 1);
-    });
-  }, [isDesktopApp]);
 
   // Escritorio: consultar el estado real de la caché de cada canción del setlist al abrir la app
   // y cada vez que cambia el conjunto de canciones/pistas.

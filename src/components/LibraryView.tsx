@@ -41,6 +41,8 @@ interface LibraryViewProps {
   onUpdateSongMetadata?: (updated: SongProject) => void;
 }
 
+const titleCollator = new Intl.Collator('es', { sensitivity: 'base' });
+
 type LibraryFilter = 'all' | 'setlist' | 'uncached';
 
 function safeMenuId(id: string): string {
@@ -118,10 +120,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return { all: libraryProjects.length, setlist, uncached };
   }, [libraryProjects, cacheById]);
 
-  const visibleProjects = useMemo(() => {
+  const sortedProjects = useMemo(() => {
     let filtered = filterSongs(libraryProjects, query);
     if (filter === 'setlist') filtered = filtered.filter((p) => Boolean(p.inSetlist));
-    else if (filter === 'uncached') filtered = filtered.filter((p) => !cacheById.get(p.id)?.isReady);
     filtered.sort((a, b) => {
       if (sort === 'recent') return (b.updatedAt || 0) - (a.updatedAt || 0);
       if (sort === 'bpm') {
@@ -129,10 +130,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const bb = b.bpm > 0 ? b.bpm : Number.POSITIVE_INFINITY;
         if (ba !== bb) return ba - bb;
       }
-      return a.title.localeCompare(b.title, 'es', { sensitivity: 'base' });
+      return titleCollator.compare(a.title, b.title);
     });
     return filtered;
-  }, [libraryProjects, query, sort, filter, cacheById]);
+  }, [libraryProjects, query, sort, filter]);
+
+  // El avance de la caché solo cambia qué canciones se ven en el filtro «Sin caché».
+  const visibleProjects = useMemo(
+    () => filter === 'uncached' ? sortedProjects.filter((p) => !cacheById.get(p.id)?.isReady) : sortedProjects,
+    [sortedProjects, filter, cacheById]
+  );
 
   const { shown, hasMore, remaining, showMore, sentinelRef } = useProgressiveList(
     visibleProjects,

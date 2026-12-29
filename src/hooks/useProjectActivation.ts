@@ -62,7 +62,6 @@ export function useProjectActivation({
 
       const t0 = performance.now();
       const seq = ++activationSeqRef.current;
-      const playGenAtStart = audioEngine.getPlayIntentGen?.() ?? 0;
       const superseded = () => seq !== activationSeqRef.current;
       activationCountRef.current++;
       setIsActivatingProject(true);
@@ -79,7 +78,11 @@ export function useProjectActivation({
         // Show project UI immediately while stems mount
         setCurrentProject(normalizedProj);
 
-        const { peaksMap, wasCancelled } = await audioEngine.loadProject(normalizedProj, cachedBuffers);
+        // loadProject invalida el Play del proyecto anterior antes de su primera espera.
+        // Tomar la generación de la nueva selección antes de ceder el control a Stop o Pausa.
+        const loading = audioEngine.loadProject(normalizedProj, cachedBuffers);
+        const playGenAtStart = audioEngine.getPlayIntentGen();
+        const { peaksMap, wasCancelled } = await loading;
 
         // Si el usuario eligió otra canción, borró esta o vació el setlist mientras se montaba, no publicar ni reproducir.
         if (wasCancelled || superseded() || !projectsRef.current.some((p) => p.id === normalizedProj.id)) {
@@ -122,7 +125,7 @@ export function useProjectActivation({
         setProjects((prev) => prev.map((p) => (p.id === updatedProject.id ? updatedProject : p)));
 
         // No arrancar si el usuario pulsó Stop/Pause o cambió de canción durante la carga.
-        const currentPlayGen = audioEngine.getPlayIntentGen?.() ?? playGenAtStart;
+        const currentPlayGen = audioEngine.getPlayIntentGen();
         const playStillAllowed = currentPlayGen === playGenAtStart;
         if (
           explicitPlayIfAlreadyInRam &&
@@ -182,11 +185,8 @@ export function useProjectActivation({
         showToast(`No se pudo montar la siguiente canción: ${nextSong.title}. Revisa sus archivos o pulsa «Generar caché nativa».`);
         return;
       }
-      showToast(
-        autoPlay && cacheReady
-          ? `Reproduciendo siguiente en Setlist: ${nextSong.title}`
-          : `Siguiente canción lista en 00:00: ${nextSong.title}`
-      );
+      // El montaje confirma la carga. El estado del transporte confirma si ya está sonando.
+      showToast(`Siguiente canción montada: ${nextSong.title}`);
     },
     [activateProject, setlistQueue, showToast]
   );
