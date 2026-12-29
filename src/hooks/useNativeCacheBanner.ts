@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { nativeAudioEngine } from '../audio/nativeAudioEngine';
 import type { SongProject } from '../types/project';
 
@@ -22,6 +22,9 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
   const [missingNativeCache, setMissingNativeCache] = useState(false);
   const [isGeneratingNativeCache, setIsGeneratingNativeCache] = useState(false);
   const [nativeCacheProgress, setNativeCacheProgress] = useState<NativeCacheProgress>({ percent: 0, text: '' });
+  const currentProjectIdRef = useRef<string | undefined>(currentProject?.id);
+  currentProjectIdRef.current = currentProject?.id;
+  const trackIdsKey = currentProject?.tracks.map((t) => t.id).join(',') ?? '';
 
   useEffect(() => {
     if (isDesktopApp) {
@@ -69,7 +72,8 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
       cancelled = true;
       unsubscribe();
     };
-  }, [currentProject?.id, isDesktopApp]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentProject?.id, trackIdsKey, isDesktopApp]);
 
   /** Botón «Generar caché nativa» del aviso. */
   const generateMissingCache = useCallback(
@@ -91,9 +95,14 @@ export function useNativeCacheBanner({ currentProject, isDesktopApp, showToast }
           { askForFolder: true }
         );
         if (ok) {
-          setMissingNativeCache(false);
-          await nativeAudioEngine.loadProject(project);
-          showToast(`Caché nativa lista para "${project.title}".`);
+          if (currentProjectIdRef.current === project.id) {
+            setMissingNativeCache(false);
+            await nativeAudioEngine.loadProject(project);
+            showToast(`Caché nativa lista para "${project.title}".`);
+          } else {
+            await nativeAudioEngine.checkProjectCacheStatus(project);
+            showToast(`Caché nativa lista para "${project.title}" (no se cambió la canción actual).`);
+          }
         } else if (!nativeAudioEngine.getLastCacheError(project.id)) {
           showToast(`No se pudo generar la caché nativa para "${project.title}".`);
         }

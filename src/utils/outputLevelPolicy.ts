@@ -627,9 +627,18 @@ function resolveEffectiveLoudness(
     return { measuredDb: rawDb, measuredPeakDb: rawPeakDb, allMusicSilent: false };
   }
 
-  // Comprobar si la mezcla actual coincide con el estado exacto que midió Rust (`baseGain` y `baseActive`).
+  // Comprobar si la mezcla actual coincide con el estado exacto que midió Rust (`baseGain` y `baseActive`),
+  // incluyendo pistas activas que hayan sido eliminadas desde entonces.
   let unchanged = true;
-  for (const t of musicTracks) {
+  const currentIds = new Set(musicTracks.map((t) => t.id));
+  for (const [id, st] of Object.entries(stats)) {
+    if (st.baseActive && !currentIds.has(id)) {
+      unchanged = false;
+      break;
+    }
+  }
+  if (unchanged) {
+    for (const t of musicTracks) {
     const st = stats[t.id];
     const nowActive = isLiftableMusicTrack(t);
     const nowGain = finite(t.gain) ? t.gain : 0;
@@ -647,6 +656,7 @@ function resolveEffectiveLoudness(
     if (nowActive && Math.abs(st.baseGain - nowGain) > 1e-3) {
       unchanged = false;
       break;
+    }
     }
   }
   if (unchanged) {

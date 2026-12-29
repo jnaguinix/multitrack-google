@@ -550,6 +550,46 @@ assertNoJargon(formatWindowBadge(active));
     assert.equal(mutedAdj.autoGainDb, 0, 'al mutear todas las pistas de música el boost baja a 0 dB');
     assert.equal(mutedAdj.label, 'Sin música');
   }
+
+  // 21. Hallazgo #16: eliminar la pista dominante invalida la medición base y recalcula al instante.
+  {
+    const baseLoudness = {
+      integratedLufs: -10.0,
+      truePeakDbtp: 0.0,
+      loudnessRangeLu: null,
+      samplePeakDbfs: 0.0,
+      durationSec: 200,
+      tracksMeasured: 2,
+      signature: 'v5:48000:del',
+      referenceVersion: 5,
+      analyzedAt: 100,
+      trackStats: {
+        drums: { rmsPower: 0.08, peak: 0.9, baseGain: 1.0, baseActive: true },
+        bass: { rmsPower: 0.005, peak: 0.2, baseGain: 1.0, baseActive: true },
+      },
+    };
+    const withBoth = computeSongLevelAdjustment(
+      {
+        tracks: [
+          { id: 'drums', name: 'Batería', role: 'drums', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false },
+          { id: 'bass', name: 'Bajo', role: 'bass', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false },
+        ] as unknown as SongProject['tracks'],
+        loudness: baseLoudness,
+      },
+      strongPreset
+    );
+    const drumsDeleted = computeSongLevelAdjustment(
+      {
+        tracks: [
+          { id: 'bass', name: 'Bajo', role: 'bass', bus: 'main', gain: 1.0, pan: 0, muted: false, soloed: false },
+        ] as unknown as SongProject['tracks'],
+        loudness: baseLoudness,
+      },
+      strongPreset
+    );
+    assert.ok(withBoth.autoGainDb < -3.0, `con batería fuerte recorta (${withBoth.autoGainDb})`);
+    assert.ok(drumsDeleted.autoGainDb > withBoth.autoGainDb + 6.0, `al borrar batería recalcula y deja de recortar (${drumsDeleted.autoGainDb} vs ${withBoth.autoGainDb})`);
+  }
 }
 
-console.log('outputLevelPolicy: OK (20 casos)');
+console.log('outputLevelPolicy: OK (21 casos)');

@@ -1021,7 +1021,15 @@ fn probe_wav_header_duration(path: &Path) -> Option<f64> {
     if let Ok(mut f) = std::fs::File::open(path) {
         use std::io::Read;
         let mut buf = [0u8; 44];
-        if f.read_exact(&mut buf).is_ok() && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE" {
+        // Solo usar el atajo de 44 bytes si es un WAV PCM clásico (`fmt ` de 16 bytes seguido de `data`).
+        // Los WAV BWF/extensibles (JUNK, bext, LIST, fmt > 16) caen al lector de Symphonia.
+        if f.read_exact(&mut buf).is_ok()
+            && &buf[0..4] == b"RIFF"
+            && &buf[8..12] == b"WAVE"
+            && &buf[12..16] == b"fmt "
+            && u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]) == 16
+            && &buf[36..40] == b"data"
+        {
             let channels = u16::from_le_bytes([buf[22], buf[23]]) as u32;
             let sample_rate = u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]);
             let bits = u16::from_le_bytes([buf[34], buf[35]]) as u32;

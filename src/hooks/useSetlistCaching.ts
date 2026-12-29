@@ -36,7 +36,9 @@ export function useSetlistCaching({ setlistQueue, currentProjectId, isActivating
 
   // Escritorio: consultar el estado real de la caché de cada canción del setlist al abrir la app
   // y cada vez que cambia el conjunto de canciones/pistas.
-  const setlistCacheKey = setlistQueue.map((s) => `${s.id}:${s.tracks.length}`).join('|');
+  const setlistCacheKey = setlistQueue
+    .map((s) => `${s.id}:${s.tracks.map((t) => t.id).join(',')}`)
+    .join('|');
   useEffect(() => {
     if (!isDesktopApp || setlistQueue.length === 0) return;
     nativeAudioEngine.refreshCacheStatuses(setlistQueue).catch((err) => {

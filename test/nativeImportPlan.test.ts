@@ -80,6 +80,15 @@ const track = (over: Partial<TrackChannel>): TrackChannel => ({
     [track({ id: 'old', name: 'Guitarra' })]
   );
   assert(withExisting.renamedExisting[0].name === 'Guitarra 1' && withExisting.initialTracks[0].name === 'Guitarra 2', 'la numeración cuenta las pistas existentes');
+
+  // Hallazgo #2: añadir pistas reserva IDs existentes sin distinguir mayúsculas/minúsculas (Windows).
+  const dupIdPlan = buildImportedTracks(
+    { ...scanned, files: [{ ...scanned.files[0], trackId: 'stem-01' }] },
+    { meta: wizard.meta, rows: [{ id: 'a', instrumentId: 'bajo' }] },
+    [track({ id: 'STEM-01', name: 'Batería' })]
+  );
+  assert(dupIdPlan.initialTracks[0].id !== 'stem-01' && dupIdPlan.initialTracks[0].id.toLowerCase() !== 'stem-01', `no debe colisionar con STEM-01: ${dupIdPlan.initialTracks[0].id}`);
+  assert(dupIdPlan.idByScanId.get('stem-01') === dupIdPlan.initialTracks[0].id, 'idByScanId refleja el ID final único');
 }
 
 // ---- Secciones, reimportación y canción nueva

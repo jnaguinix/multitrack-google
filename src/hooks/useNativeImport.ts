@@ -91,8 +91,14 @@ export function useNativeImport({
 
           if (fingerprintCandidates.length > 0) {
             const topCandidate = fingerprintCandidates[0];
+            const normFolder = (p: string | undefined) => (p ?? '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+            const sameFolder =
+              Boolean(scanned.folderPath && topCandidate.song.folderPath) &&
+              normFolder(scanned.folderPath) === normFolder(topCandidate.song.folderPath);
+            // Solo fusionar automáticamente si es coincidencia exacta Y viene de la misma carpeta.
+            // Dos canciones distintas de otras carpetas pueden coincidir en duración y tamaño exportados.
             const isExactSingleMatch =
-              fingerprintCandidates.length === 1 && topCandidate.matchRatio === 1.0;
+              fingerprintCandidates.length === 1 && topCandidate.matchRatio === 1.0 && sameFolder;
 
             if (isExactSingleMatch) {
               // 100% exact match and unique candidate: update existing song without prompt
@@ -151,11 +157,12 @@ export function useNativeImport({
           wizard.rows.map((r, i) => ({ fileName: scanned.files[i].fileName, instrumentId: r.instrumentId }))
         );
 
-        const { initialTracks, renamedExisting, maxDurationSec } = buildImportedTracks(
-          scanned,
-          wizard,
-          current?.tracks ?? []
-        );
+        const {
+          initialTracks,
+          renamedExisting,
+          maxDurationSec,
+          idByScanId: addIdByScanId,
+        } = buildImportedTracks(scanned, wizard, current?.tracks ?? []);
 
         const bpm = effectiveMode === 'new-song' ? meta.bpm : current?.bpm || 120;
         const beatsPerBar = effectiveMode === 'new-song' ? meta.beatsPerBar : current?.beatsPerBar || 4;
@@ -165,9 +172,9 @@ export function useNativeImport({
         const initialBars = Math.max(4, Math.ceil(initialDurationSec / secPerBar));
         const initialSections = scannedSections(scanned);
 
-        // ID de cada pista en el escaneo -> ID que lleva en la canción (al reimportar puede conservar el anterior). El
-        // motor decodifica y guarda la caché con el segundo, que es el que luego se busca.
-        let finalIdByScanId = new Map<string, string>();
+        // ID de cada pista en el escaneo -> ID que lleva en la canción (al reimportar puede conservar el anterior;
+        // al añadir pistas evita chocar con IDs ya existentes). El motor decodifica y guarda la caché con el segundo.
+        let finalIdByScanId = new Map<string, string>(addIdByScanId);
         let newSongProject: SongProject;
         if (effectiveMode === 'new-song') {
           if (existingCandidate) {
@@ -265,11 +272,12 @@ export function useNativeImport({
 
         const importedIds = new Set(initialTracks.map((tr) => tr.id));
         const filesToImport = scanned.files
-          .filter((f) => importedIds.has(f.trackId))
-          .map((f) => ({
-            filePath: f.filePath,
-            trackId: finalIdByScanId.get(f.trackId) ?? f.trackId,
-          }));
+          .map((f) => {
+            const mappedId = finalIdByScanId.get(f.trackId) ?? f.trackId;
+            return { filePath: f.filePath, scanId: f.trackId, trackId: mappedId };
+          })
+          .filter((f) => importedIds.has(finalIdByScanId.get(f.scanId) ?? f.scanId) || importedIds.has(f.trackId))
+          .map(({ filePath, trackId }) => ({ filePath, trackId }));
 
         if (filesToImport.length === 0) {
           showToast(`"${newSongProject.title}": sin pistas nuevas para decodificar.`);
@@ -304,12 +312,16 @@ export function useNativeImport({
               showToast(`"${newSongProject.title}": la caché quedó incompleta (${incomplete}). Usa «Generar caché nativa».`);
             }
             if (importResult?.tracks) {
-              // Se parte de la canción de AHORA (la montada o la de la lista), no de la copia de antes de decodificar:
-              // lo que se editó mientras tanto (mezcla, notas, setlist) se perdería al guardar.
+              // Si el usuario borró la canción mientras se decodificaba, descartar el resultado:
+              // nunca volver a guardarla desde la copia antigua `newSongProject`.
+              const latestInList = projectsRef.current.find((p) => p.id === targetProjectId);
+              if (!latestInList) {
+                console.info(`[NativeImport] Se descarta la decodificación de '${targetProjectId}' (la canción ya no existe).`);
+                return;
+              }
               const base: SongProject =
                 (currentProjectRef.current?.id === targetProjectId ? currentProjectRef.current : null) ??
-                projectsRef.current.find((p) => p.id === targetProjectId) ??
-                newSongProject;
+                latestInList;
               const { tracks: updatedTracks, durationSec: updatedDuration } = applyDecodedTracks(
                 base,
                 importResult.tracks
@@ -327,8 +339,9 @@ export function useNativeImport({
               );
               void projectSaves.saveNow(completedProject);
 
-              const isStillCurrent =
-                !currentProjectRef.current || currentProjectRef.current.id === targetProjectId;
+              // Solo montar si esta canción SIGUE seleccionada (si el usuario vació el setlist y
+              // `currentProject` es null, no volver a remontarla).
+              const isStillCurrent = currentProjectRef.current?.id === targetProjectId;
               if (isStillCurrent) {
                 setCurrentProject(completedProject);
                 if (incomplete) {

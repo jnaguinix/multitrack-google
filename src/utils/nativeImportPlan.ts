@@ -70,17 +70,20 @@ export function buildWizardMeta(
 }
 
 export interface PlannedTracks {
-  /** Pistas nuevas, con el nombre del catálogo; las ignoradas en el asistente no aparecen. */
+  /** Pistas nuevas, con el nombre del catálogo e IDs únicos; las ignoradas en el asistente no aparecen. */
   initialTracks: TrackChannel[];
   /** Las pistas que ya tenía la canción, renumeradas contando también las nuevas. */
   renamedExisting: TrackChannel[];
   /** Duración estimada más larga entre las pistas nuevas (0 si no se sabe). */
   maxDurationSec: number;
+  /** ID de escaneo -> ID final asignado (evita colisiones con pistas existentes al añadir audio). */
+  idByScanId: Map<string, string>;
 }
 
 /**
  * Pistas a partir de lo elegido en el asistente. Al añadir a una canción que ya tiene pistas, la numeración
- * («Guitarra 1», «Guitarra 2»…) cuenta también las existentes.
+ * («Guitarra 1», «Guitarra 2»…) cuenta también las existentes y ningún ID nuevo repite uno ya usado
+ * (comparación sin distinguir mayúsculas/minúsculas por Windows).
  */
 export function buildImportedTracks(
   scanned: ScannedFolderInfo,
@@ -95,6 +98,22 @@ export function buildImportedTracks(
     allNames[i] ? { ...tr, name: allNames[i] as string } : tr
   );
 
+  const usedIdsLower = new Set<string>(existingTracks.map((tr) => tr.id.toLowerCase()));
+  const reserveUniqueId = (base: string): string => {
+    if (!usedIdsLower.has(base.toLowerCase())) {
+      usedIdsLower.add(base.toLowerCase());
+      return base;
+    }
+    for (let n = 2; ; n++) {
+      const candidate = `${base}-n${n}`;
+      if (!usedIdsLower.has(candidate.toLowerCase())) {
+        usedIdsLower.add(candidate.toLowerCase());
+        return candidate;
+      }
+    }
+  };
+  const idByScanId = new Map<string, string>();
+
   let maxDurationSec = 0;
   const initialTracks: TrackChannel[] = [];
   scanned.files.forEach((file, idx) => {
@@ -106,8 +125,11 @@ export function buildImportedTracks(
       maxDurationSec = estDuration;
     }
 
+    const finalId = reserveUniqueId(file.trackId);
+    idByScanId.set(file.trackId, finalId);
+
     initialTracks.push({
-      id: file.trackId,
+      id: finalId,
       name: trackName,
       role: def.role,
       color: def.color,
@@ -126,7 +148,7 @@ export function buildImportedTracks(
     });
   });
 
-  return { initialTracks, renamedExisting, maxDurationSec };
+  return { initialTracks, renamedExisting, maxDurationSec, idByScanId };
 }
 
 /** Secciones leídas del sidecar de la carpeta, con los colores de la paleta. */

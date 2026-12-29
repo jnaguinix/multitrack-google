@@ -222,6 +222,32 @@ async function main() {
     assert.ok(iStopFin < iLoad, 'la carga espera a que el stop termine: no se aplica después de montar la nueva');
     console.log('OK 6.12: el stop de un cambio de canción se espera antes de montar la nueva');
   }
+  // Hallazgo #10 (crítico): Stop durante espera de mezcla o importación cancela Play (nunca sale audio_play tras audio_stop).
+  {
+    const engine = new NativeAudioEngine();
+    await tick();
+    ready.clear();
+    ready.set('STP', true);
+    const s = song('STP');
+    await engine.loadProject(s);
+    await tick(30);
+    calls.length = 0;
+    controlDelayMs = 40;
+    engine.updateProjectConfig(s);
+    const playing = engine.play();
+    await engine.stop();
+    await playing;
+    controlDelayMs = 0;
+    assert.ok(!calls.includes('audio_play'), 'audio_play no debe enviarse después de pulsar Stop');
+
+    // Play diferido durante importación + Stop antes de terminar la carga: consumePlayPending debe devolver false.
+    calls.length = 0;
+    (engine as any).cache.markImportStarted('STP', 'Importando...', 1);
+    await engine.play();
+    await engine.stop();
+    assert.equal(engine.consumePlayPending('STP'), false, 'Stop cancela el Play diferido');
+    console.log('OK #10: Stop cancela Play en curso y Play diferido');
+  }
   console.log('engineActivation.test.ts OK');
   process.exit(0);
 }

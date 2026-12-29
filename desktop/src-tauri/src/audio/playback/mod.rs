@@ -259,9 +259,12 @@ impl PlaybackEngine {
         }
 
         // Manifiesto: si la interfaz declara las pistas del proyecto (`trackControls`), la caché debe tenerlas todas y
-        // solo se cargan esas. Una pista que ya no es del proyecto pero sigue en disco (se borró, se reimportó con
-        // otro ID) sonaría como un fantasma sin fader; una que falta dejaría la canción montada a medias.
-        if let Some(controls) = track_controls.as_ref().filter(|c| !c.is_empty()) {
+        // solo se cargan esas. Distinguimos `Some([])` (canción sin pistas: nunca cargar fantasmas del disco) de `None`
+        // (llamador sin manifiesto).
+        if let Some(controls) = track_controls.as_ref() {
+            if controls.is_empty() {
+                return Err("Esta canción no tiene pistas configuradas.".to_string());
+            }
             let missing: Vec<&str> = controls
                 .iter()
                 .map(|c| c.track_id.as_str())

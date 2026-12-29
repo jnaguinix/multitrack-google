@@ -78,6 +78,8 @@ export class NativeCacheManager {
   private readonly lastErrorByProject = new Map<string, string>();
   /** Pistas de cada proyecto, para poder re-consultar el estado al terminar una importación. */
   private readonly trackIdsByProject = new Map<string, string[]>();
+  /** Revisión por proyecto para descartar respuestas antiguas de `queryCacheStatus` que lleguen fuera de orden. */
+  private readonly statusRevByProject = new Map<string, number>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -243,6 +245,9 @@ export class NativeCacheManager {
     const invoke = this.deps.getInvoke();
     if (!invoke) return { isReady: false, cachedCount: 0, totalCount: trackIds.length };
 
+    const rev = (this.statusRevByProject.get(projectId) ?? 0) + 1;
+    this.statusRevByProject.set(projectId, rev);
+
     const res: any = await invoke('audio_get_project_cache_status', {
       projectId,
       sampleRate: null,
@@ -259,7 +264,10 @@ export class NativeCacheManager {
           return sum + (Number.isFinite(frames) && frames > 0 ? frames * bytesPerFrame : 0);
         }, 0)
       : 0;
-    this.setNativeReady(projectId, isReady, { isReady, cachedCount, totalCount, sizeBytes });
+    // Descartar si mientras llegaba esta respuesta se lanzó una consulta más reciente para este proyecto.
+    if (this.statusRevByProject.get(projectId) === rev) {
+      this.setNativeReady(projectId, isReady, { isReady, cachedCount, totalCount, sizeBytes });
+    }
     return {
       isReady,
       cachedCount,

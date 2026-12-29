@@ -135,6 +135,7 @@ export class NativeAudioEngine {
       this.onTracksRelinkedCallback?.(projectId, folderPath, pathsByTrackId),
   });
   private playPendingProjectId: string | null = null;
+  private playIntentGen = 0;
 
   constructor() {
     this.controlSync.setAutoLevelGainResolver((project) => this.resolveAutoLevelGain(project));
@@ -393,6 +394,8 @@ export class NativeAudioEngine {
     }
 
     const projId = this.currentProject.id;
+    const intent = ++this.playIntentGen;
+    const isStale = () => this.playIntentGen !== intent || this.currentProject?.id !== projId;
     debugMode.trace('transporte', () => `play pedido: canción ${projId}, cargada en el motor: ${this.loadedProjectId ?? 'ninguna'}, cola de controles ${this.controlSync.queue.isIdle() ? 'en reposo' : 'con órdenes pendientes (se espera)'}`);
     const progress = this.cache.getImportProgress(projId);
     if (progress && !progress.completed) {
@@ -405,8 +408,10 @@ export class NativeAudioEngine {
 
     if (this.loadedProjectId !== projId) {
       const status = await this.checkProjectCacheStatus(this.currentProject);
+      if (isStale()) return;
       if (status.isReady) {
         await this.loadProject(this.currentProject);
+        if (isStale()) return;
       } else {
         this.onNoticeCallback?.(
           `La canción "${this.currentProject.title}" no dispone de caché PCM nativa. Pulsa «Generar caché nativa».`
@@ -418,9 +423,10 @@ export class NativeAudioEngine {
     // La mezcla (buses, mutes, ganancias) viaja por la cola de controles y Play por otro camino: sin esta espera el
     // motor podía arrancar con los valores iniciales (Click o Guía por Main, una pista en mute sonando).
     await this.settlePendingStop();
+    if (isStale()) return;
     await this.waitForControlsApplied(projId);
-    if (this.currentProject?.id !== projId) {
-      debugMode.trace('transporte', () => `play cancelado: mientras se aplicaba la mezcla se eligió otra canción (${this.currentProject?.id})`);
+    if (isStale()) {
+      debugMode.trace('transporte', () => `play cancelado: mientras se esperaba cambió la canción o se pulsó Stop (${this.currentProject?.id})`);
       return;
     }
     try {
@@ -449,6 +455,8 @@ export class NativeAudioEngine {
   }
 
   public async pause(): Promise<void> {
+    this.playIntentGen++;
+    this.playPendingProjectId = null;
     const invoke = getInvoke();
     if (!invoke) return;
     try {
@@ -469,6 +477,8 @@ export class NativeAudioEngine {
   }
 
   public async stop(): Promise<void> {
+    this.playIntentGen++;
+    this.playPendingProjectId = null;
     const invoke = getInvoke();
     if (!invoke) return;
     try {
@@ -560,6 +570,8 @@ export class NativeAudioEngine {
     const prevId = this.currentProject?.id;
     this.currentProject = project;
     if (prevId && prevId !== project.id) {
+      this.playIntentGen++;
+      this.playPendingProjectId = null;
       debugMode.trace('carga', () => `cambio de canción ${prevId} → ${project.id}: se detiene el audio y se descarta lo cargado`);
       this.loadedProjectId = null;
       this.poller?.invalidate();

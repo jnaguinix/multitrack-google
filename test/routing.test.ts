@@ -102,4 +102,11 @@ assert(trackRouteCategory({ name: 'Teclado', role: 'keys' }) === 'piano', 'Tecla
 assert(trackRouteCategory({ name: 'Click Track', role: 'custom' }) === 'click', 'Click Track → click');
 assert(trackRouteCategory({ name: 'Guía', role: 'guide' }) === 'guia', 'Guía → guia');
 
+// Hallazgo #15: asignar solo Bajo sin «Resto de música» avisa qué categorías quedarían mudas.
+const sinResto = assignCategoryToBlock(removeCategoryFromBlock(proposeInstrumentRouting(4), 0, 'restoMusica'), 0, 'bajo');
+assert(
+  validateInstrumentRouting(sinResto, 4).some((m) => m.includes('Resto de música')),
+  'detecta categorías musicales mudas cuando falta Resto de música'
+);
+
 console.log('routing: OK');

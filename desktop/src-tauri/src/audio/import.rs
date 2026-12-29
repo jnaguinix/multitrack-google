@@ -403,6 +403,11 @@ pub fn decode_audio_stream(
     let declared_frames = codec_params.n_frames;
     let original_sample_rate = codec_params.sample_rate.unwrap_or(44100);
     let original_channels = codec_params.channels.map(|c| c.count() as u16).unwrap_or(2);
+    if original_channels > 2 {
+        return Err(format!(
+            "'{file_label}' tiene {original_channels} canales. Solo se admiten pistas mono (1) o estéreo (2); expórtala en estéreo o mono."
+        ));
+    }
     let bits_per_sample = codec_params.bits_per_sample;
 
     let dec_opts: symphonia::core::codecs::DecoderOptions = Default::default();

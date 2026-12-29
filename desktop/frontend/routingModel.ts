@@ -207,6 +207,18 @@ export function validateInstrumentRouting(config: InstrumentRoutingConfig, devic
 
   if (![...seenItems].some(isMusicCategory)) {
     issues.push('Ninguna salida tiene música asignada: los instrumentos quedarían mudos.');
+  } else if (!seenItems.has('restoMusica')) {
+    const missingMusic = INSTRUMENTS.map((inst) => ({
+      cat: instrumentIdToRouteCategory(inst.id) as RouteCategory,
+      label: inst.label,
+    })).filter((entry) => !seenItems.has(entry.cat));
+    if (missingMusic.length > 0) {
+      const sample = missingMusic.slice(0, 4).map((m) => m.label).join(', ');
+      const rest = missingMusic.length > 4 ? ` y ${missingMusic.length - 4} más` : '';
+      issues.push(
+        `Sin «Resto de música», quedarían mudos: ${sample}${rest}. Asigna «Resto de música» a una salida o asigna cada categoría.`
+      );
+    }
   }
   for (const req of ['click', 'guia', 'monitor'] as const) {
     if (!seenItems.has(req)) {

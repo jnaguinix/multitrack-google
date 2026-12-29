@@ -518,6 +518,24 @@ pub fn validate_instrument_routing(config: &InstrumentRoutingConfig, device_chan
 
     if !seen_items.iter().any(|c| c.is_music()) {
         issues.push("Ninguna salida tiene música asignada: los instrumentos quedarían mudos.".to_string());
+    } else if !seen_items.contains(&RouteCategory::RestoMusica) {
+        let missing: Vec<&str> = RouteCategory::MUSIC_INSTRUMENTS
+            .iter()
+            .copied()
+            .filter(|cat| !seen_items.contains(cat))
+            .map(|cat| cat.label())
+            .collect();
+        if !missing.is_empty() {
+            let shown = missing[..missing.len().min(4)].join(", ");
+            let rest = if missing.len() > 4 {
+                format!(" y {} más", missing.len() - 4)
+            } else {
+                String::new()
+            };
+            issues.push(format!(
+                "Sin «Resto de música», quedarían mudos: {shown}{rest}. Asigna «Resto de música» a una salida o asigna cada categoría."
+            ));
+        }
     }
     for required in [RouteCategory::Click, RouteCategory::Guia, RouteCategory::Monitor] {
         if !seen_items.contains(&required) {
