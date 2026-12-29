@@ -26,6 +26,8 @@ interface UseSetlistDeps {
   transport: TransportState;
   setlistQueue: SongProject[];
   handleLoadProjectImmediately: (projectId: string, autoPlay?: boolean) => Promise<void>;
+  /** Evita que `useAlwaysMountedSong` remonte una canción de la biblioteca tras vaciar el setlist. */
+  onSetAutoMountSuppressed?: (suppressed: boolean) => void;
 }
 
 export function useSetlist({
@@ -41,6 +43,7 @@ export function useSetlist({
   transport,
   setlistQueue,
   handleLoadProjectImmediately,
+  onSetAutoMountSuppressed,
 }: UseSetlistDeps) {
   const handleAddToSetlist = (projectId: string) => {
     const song = projectsRef.current.find((x) => x.id === projectId);
@@ -117,6 +120,7 @@ export function useSetlist({
       const nextList = prev.map((p) => (p.id === projectId ? updatedSong : p));
       projectsRef.current = nextList;
       setProjects(nextList);
+      onSetAutoMountSuppressed?.(false);
       void projectSaves.saveNow(updatedSong);
       if (currentProjectRef.current?.id === projectId) {
         setCurrentProject({
@@ -161,6 +165,7 @@ export function useSetlist({
   };
 
   const handleCreatePadSong = (song: SongProject) => {
+    onSetAutoMountSuppressed?.(false);
     const nextList = [...projectsRef.current, song];
     projectsRef.current = nextList;
     setProjects(nextList);
@@ -237,8 +242,12 @@ export function useSetlist({
       if (remainingOrdered.length > 0) {
         void handleLoadProjectImmediately(remainingOrdered[0].id, false);
       } else {
+        onSetAutoMountSuppressed?.(true);
+        setMissingNativeCache(false);
         setCurrentProject(null);
       }
+    } else if (remainingOrdered.length === 0) {
+      onSetAutoMountSuppressed?.(true);
     } else if (currentProjectRef.current) {
       const mountedOrder = orderMap.get(currentProjectRef.current.id);
       if (mountedOrder !== undefined && currentProjectRef.current.setlistOrder !== mountedOrder) {
@@ -301,6 +310,8 @@ export function useSetlist({
       }
     }
 
+    onSetAutoMountSuppressed?.(true);
+    setMissingNativeCache(false);
     setCurrentProject(null);
 
     // 4. Liberar caché en RAM y disco (omitir si la pista se está decodificando justo ahora)

@@ -188,6 +188,24 @@ export default function App() {
   }, [projects]);
   const [isEditingSetlist, setIsEditingSetlist] = useState(false);
   const [isClearSetlistConfirmOpen, setIsClearSetlistConfirmOpen] = useState(false);
+  // Si el usuario vació el setlist o quitó la última canción, no remontar otra de la biblioteca (ni al reabrir).
+  const [isAutoMountSuppressed, setIsAutoMountSuppressed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('omnitracks.setlist.cleared') === '1';
+    } catch (err) {
+      console.warn('[Setlist] No se pudo leer el estado de setlist vacío:', err);
+      return false;
+    }
+  });
+  const setAutoMountSuppressed = useCallback((suppressed: boolean) => {
+    setIsAutoMountSuppressed(suppressed);
+    try {
+      if (suppressed) window.localStorage.setItem('omnitracks.setlist.cleared', '1');
+      else window.localStorage.removeItem('omnitracks.setlist.cleared');
+    } catch (err) {
+      console.warn('[Setlist] No se pudo guardar el estado de setlist vacío:', err);
+    }
+  }, []);
 
   const { activateProject, activationCountRef, isActivatingProject, handleNextSetlistSong, handlePrevSetlistSong } =
     useProjectActivation({
@@ -201,12 +219,20 @@ export default function App() {
       showToast,
     });
 
-  // El DAW nunca se queda vacío: monta una canción al abrir, al importar la primera o al borrar la actual.
+  // Si el setlist vuelve a tener canciones, permitir el montaje automático de nuevo.
+  useEffect(() => {
+    if (setlistQueue.length > 0 && isAutoMountSuppressed) {
+      setAutoMountSuppressed(false);
+    }
+  }, [setlistQueue.length, isAutoMountSuppressed, setAutoMountSuppressed]);
+
+  // El DAW monta una canción al abrir, al importar la primera o al borrar la actual, salvo si se vació el setlist.
   useAlwaysMountedSong({
     projects,
     currentProject,
     setlistQueue,
     busy: isActivatingProject || importStatusText !== null || importWizard !== null,
+    suppressed: isAutoMountSuppressed,
     activateProject,
   });
 
@@ -512,6 +538,7 @@ export default function App() {
     transport,
     setlistQueue,
     handleLoadProjectImmediately,
+    onSetAutoMountSuppressed: setAutoMountSuppressed,
   });
 
   const {

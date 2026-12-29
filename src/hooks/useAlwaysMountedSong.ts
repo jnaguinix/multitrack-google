@@ -8,19 +8,28 @@ interface Deps {
   setlistQueue: SongProject[];
   /** Hay una canción montándose o una importación en curso: no se monta otra encima. */
   busy: boolean;
+  /** El usuario vació el setlist (o quitó la última canción): no volver a montar otra de la biblioteca. */
+  suppressed?: boolean;
   activateProject: (project: SongProject, predecoded?: undefined, play?: boolean) => Promise<unknown>;
 }
 
 /**
- * El DAW siempre tiene una canción: al abrir la app, al importar la primera o al borrar la que estaba montada se
- * monta otra (la primera del setlist o, sin setlist, la más reciente). Sin esto, Setlist y En vivo quedan vacíos.
- * Solo monta (en pausa, 00:00): nunca reproduce.
+ * El DAW mantiene una canción montada al abrir la app, al importar la primera o al borrar la que estaba montada
+ * (la primera del setlist o, sin setlist, la más reciente), **salvo** cuando el usuario vació el setlist o quitó
+ * su última canción (`suppressed`). Solo monta (en pausa, 00:00): nunca reproduce.
  */
-export function useAlwaysMountedSong({ projects, currentProject, setlistQueue, busy, activateProject }: Deps) {
+export function useAlwaysMountedSong({
+  projects,
+  currentProject,
+  setlistQueue,
+  busy,
+  suppressed = false,
+  activateProject,
+}: Deps) {
   useEffect(() => {
-    if (currentProject || busy) return;
+    if (currentProject || busy || suppressed) return;
     const song = pickSongToMount(projects, setlistQueue);
     if (!song) return;
     void activateProject(song, undefined, false);
-  }, [currentProject, busy, projects, setlistQueue, activateProject]);
+  }, [currentProject, busy, suppressed, projects, setlistQueue, activateProject]);
 }
