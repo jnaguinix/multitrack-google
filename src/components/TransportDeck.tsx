@@ -36,6 +36,8 @@ interface TransportDeckProps {
   onAddMarkerAtPlayhead: () => void;
   onOpenSectionEditor: () => void;
   onCancelQueuedJump?: () => void;
+  /** Acciones rápidas en la misma línea de la barra (usado en Mezcla para compactar en una sola fila). */
+  compactActions?: React.ReactNode;
 }
 
 export function formatTimecode(sec: number): string {
@@ -71,6 +73,7 @@ export const TransportDeck: React.FC<TransportDeckProps> = ({
   onToggleClick,
 
   onCancelQueuedJump,
+  compactActions,
 }) => {
   const isPadSong = isPadOnlySong(project);
   const activeSection = project.sections.find((s) => s.id === transport.activeSectionId);
@@ -86,15 +89,15 @@ export const TransportDeck: React.FC<TransportDeckProps> = ({
     : `${project.keySignature} · ${project.bpm} BPM · ${activeSection?.name || 'Sin sección activa'}`;
 
   return (
-    <section aria-label="Transporte" className="lt-transport">
+    <section aria-label="Transporte" className={`lt-transport${compactActions ? ' lt-transport-mixer' : ''}`}>
       <div className="lt-transport-song min-w-0">
         <p className="truncate text-base font-semibold" title={project.title}>{project.title}</p>
-        <p className="truncate text-xs text-neutral-400" title={notice || undefined}>
+        <p className={`truncate text-xs text-neutral-400${compactActions ? ' lt-transport-mixer-sub' : ''}`} title={notice || subtitle}>
           {notice || subtitle}
         </p>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="lt-transport-controls flex items-center gap-1.5">
         {setlistQueue.length > 0 && (
           <button type="button" onClick={onPrevSetlistSong} disabled={currentSetlistIdx <= 0} className="lt-control lt-icon-control" aria-label="Canción anterior" title="Canción anterior">
             <SkipBack size={15} />
@@ -124,7 +127,7 @@ export const TransportDeck: React.FC<TransportDeckProps> = ({
           <span className="lt-transport-clock">{formatTimecode(transport.currentTimeSec)}</span>
           {!isPadSong && <span className="text-xs text-neutral-400">/ {formatMmSs(transport.totalDurationSec)}</span>}
         </div>
-        <div className="flex items-center gap-0.5 max-sm:hidden" aria-label={`Pulso ${transport.currentBeat} de ${project.beatsPerBar}`}>
+        <div className={`flex items-center gap-0.5 max-sm:hidden${compactActions ? ' max-xl:hidden' : ''}`} aria-label={`Pulso ${transport.currentBeat} de ${project.beatsPerBar}`}>
           {Array.from({ length: project.beatsPerBar }, (_, index) => (
             <span key={index} className="lt-beat" data-active={transport.isPlaying && transport.currentBeat === index + 1 || undefined} data-downbeat={index === 0 || undefined} />
           ))}
@@ -142,6 +145,7 @@ export const TransportDeck: React.FC<TransportDeckProps> = ({
       </div>
 
       <div className="lt-transport-tools flex items-center gap-1.5">
+        {compactActions}
         <button type="button" popoverTarget="playback-settings" className="lt-control lt-icon-control" aria-label="Ajustes de reproducción" title="Ajustes de reproducción (tempo, tono, click, guía)">
           <Settings size={16} />
         </button>

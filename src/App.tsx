@@ -42,7 +42,7 @@ import { OutputsMonitorView } from './components/OutputsMonitorView';
 import { SetlistPageView } from './components/SetlistPageView';
 import { LiveSetView } from './components/LiveSetView';
 import { TimelineArranger } from './components/TimelineArranger';
-import { MultitrackMixer } from './components/MultitrackMixer';
+import { MixerHeaderActions, MultitrackMixer } from './components/MultitrackMixer';
 import { LibraryView } from './components/LibraryView';
 import { ConfirmSongActionModal } from './components/modals/ConfirmSongActionModal';
 import { OutputLevelDialog } from './components/modals/OutputLevelDialog';
@@ -580,6 +580,17 @@ export default function App() {
           onAddMarkerAtPlayhead={handleAddMarkerAtPlayhead}
           onOpenSectionEditor={() => setIsSectionEditorOpen(true)}
           onCancelQueuedJump={handleCancelQueuedJump}
+          compactActions={
+            activeView === 'mixer' ? (
+              <MixerHeaderActions
+                project={transportProject}
+                outputLevelSettings={outputLevelSettings}
+                onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
+                onEditTracks={() => setIsEditTracksOpen(true)}
+                onResetMixer={mixerHandlers.onResetMixer}
+              />
+            ) : undefined
+          }
         />
       )}
 
@@ -735,6 +746,7 @@ export default function App() {
                 project={currentProject}
                 transport={transport}
                 docked={false}
+                hideTopBar
                 {...mixerHandlers}
                 onEditTracks={() => setIsEditTracksOpen(true)}
                 onSeekSeconds={handleSeekSeconds}

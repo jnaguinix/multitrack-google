@@ -74,8 +74,10 @@ export const SongMapStrip: React.FC<Props> = ({ project, transport, onSeekSecond
         ctx.globalAlpha = 0.6;
         ctx.fillRect(startX, 0, 1, height);
       }
-      // Arriba queda una franja libre para los círculos de las secciones.
-      drawSectionWaveBars(ctx, { width, height, peaks, sections, totalDurationSec, top: 30, bottom: height - 6 });
+      // Arriba deja espacio solo si hay círculos de sección; abajo siempre conserva margen para no cortarse.
+      const top = sections.length > 0 ? 30 : 8;
+      const bottom = Math.max(top + 8, height - 8);
+      drawSectionWaveBars(ctx, { width, height, peaks, sections, totalDurationSec, top, bottom });
       ctx.globalAlpha = 1;
     };
     const scheduleDraw = () => {

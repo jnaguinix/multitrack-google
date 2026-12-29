@@ -71,6 +71,9 @@ const TileWave: React.FC<{ song: SongProject; active: boolean }> = ({ song, acti
   const points = useMemo(() => {
     const peaks = getSongWaveformPeaks(song, songDuration(song));
     const pointsCount = Math.max(48, BARS * 2);
+    let maxPeak = 0;
+    for (let i = 0; i < peaks.length; i++) maxPeak = Math.max(maxPeak, peaks[i] ?? 0);
+    const scale = maxPeak > 1 ? 1 / maxPeak : 1;
     const samples =
       peaks.length === 0
         ? Array.from({ length: pointsCount }, () => 0.08)
@@ -79,7 +82,7 @@ const TileWave: React.FC<{ song: SongProject; active: boolean }> = ({ song, acti
             const b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / pointsCount));
             let max = 0;
             for (let k = a; k < b; k++) max = Math.max(max, peaks[k] ?? 0);
-            return Math.max(0.05, Math.min(1, max));
+            return Math.max(0.05, Math.min(1, max * scale));
           });
     const upper = samples.map((h, i) => {
       const x = (i / Math.max(1, samples.length - 1)) * 100;

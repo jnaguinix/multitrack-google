@@ -151,6 +151,40 @@ const sections = [
   assert(Math.abs(halfVol[5] - 0.5) < 1e-6, `bajar todas a mitad deja la onda en 0.5 exacto (${halfVol[5]})`);
   assert(allMuted[5] === 0, `mutear toda la música deja silencio real 0 (no vuelve a mostrar todo): ${allMuted[5]}`);
   assert(padOnlyInt[5] === 0, `enviar la única pista viva a Int. la saca de la onda de sala: ${padOnlyInt[5]}`);
+
+  // ---- 7. Faders por encima de 0 dB (p. ej. +10 dB): no recortan plano; conservan contraste orgánico dentro del marco
+  const boosted = getSongWaveformPeaks(
+    {
+      id: 'w2',
+      title: 'Impulso',
+      durationSec: 10,
+      tracks: [
+        {
+          id: 'v1',
+          name: 'Voz',
+          role: 'vocals',
+          bus: 'main',
+          gain: 3.16,
+          pan: 0,
+          muted: false,
+          soloed: false,
+          peaks: [0.2, 0.2, 0.2, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 0.5],
+          durationSec: 10,
+        },
+      ],
+    } as unknown as SongProject,
+    10
+  );
+  const boostedMax = Math.max(...boosted);
+  assert(boostedMax > 2.5, `con fader en +10 dB no debe achatarse a 1.0 (max=${boostedMax})`);
+
+  const { ctx: boostCtx, fills: boostFills } = fakeContext();
+  drawSectionWaveBars(boostCtx, { width: 30, height: 100, peaks: boosted, sections: [], totalDurationSec: 10, top: 10, bottom: 90 });
+  const upperYs = boostFills[0].points.slice(0, 10).map((p) => p.y);
+  const minUpper = Math.min(...upperYs);
+  const midUpper = upperYs[4]; // pico 0.5 frente a pico 1.0
+  assert(Math.abs(minUpper - 10) < 1e-6, `el pico más alto queda en el borde superior sin salir (minY=${minUpper})`);
+  assert(midUpper > 25 && midUpper < 35, `el pico medio conserva su altura relativa sin achatarse (midY=${midUpper})`);
 }
 
 console.log('songWaveform: OK');

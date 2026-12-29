@@ -394,7 +394,73 @@ export interface MultitrackMixerProps {
   /** Ajustes de la ventana de salida (piso y techo en dB) para mostrar el acceso rápido en Mezcla. */
   outputLevelSettings?: OutputLevelSettings;
   onOpenOutputLevel?: () => void;
+  /** Oculta la sub-barra superior (cuando las acciones viven en la misma línea que el transporte). */
+  hideTopBar?: boolean;
 }
+
+export interface MixerHeaderActionsProps {
+  project: SongProject;
+  outputLevelSettings?: OutputLevelSettings;
+  onOpenOutputLevel?: () => void;
+  onEditTracks?: () => void;
+  onResetMixer: () => void;
+}
+
+/** Acciones rápidas de la página Mezcla (`Volumen`, `Editar pistas`, `Restablecer`) en una sola línea. */
+export const MixerHeaderActions: React.FC<MixerHeaderActionsProps> = ({
+  project,
+  outputLevelSettings,
+  onOpenOutputLevel,
+  onEditTracks,
+  onResetMixer,
+}) => {
+  const padOnly = isPadOnlySong(project);
+  const effectiveAutoDb =
+    outputLevelSettings?.enabled && !padOnly
+      ? nativeAudioEngine.getEffectiveAutoLevelDb(project, outputLevelSettings)
+      : 0;
+  return (
+    <div className="flex items-center gap-2 shrink-0">
+      {onOpenOutputLevel && outputLevelSettings && (
+        <button
+          type="button"
+          onClick={onOpenOutputLevel}
+          className={`lt-control inline-flex items-center gap-1.5 text-xs tabular-nums whitespace-nowrap ${
+            outputLevelSettings.enabled
+              ? 'border-[var(--lt-accent)]/40 text-[var(--lt-accent)]'
+              : 'text-[var(--lt-mut)]'
+          }`}
+          title="Emparejar volumen del Setlist y ver sugerencias para los faders"
+        >
+          <Gauge size={14} aria-hidden="true" />
+          <span>
+            {formatWindowBadge(outputLevelSettings)}
+            {outputLevelSettings.enabled && !padOnly && Math.abs(effectiveAutoDb) >= 0.05
+              ? ` · ${formatPlainDb(effectiveAutoDb, { signed: true })}`
+              : ''}
+          </span>
+        </button>
+      )}
+      {!padOnly && onEditTracks && (
+        <button
+          type="button"
+          onClick={onEditTracks}
+          className="text-xs font-medium text-studio-muted hover:text-studio-ink underline underline-offset-3 cursor-pointer whitespace-nowrap px-1"
+        >
+          Editar pistas
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onResetMixer}
+        className="text-xs font-medium text-studio-muted hover:text-studio-ink underline underline-offset-3 cursor-pointer whitespace-nowrap px-1"
+        title="Restablecer mezcla a 0 dB (doble clic en fader = 0.0 dB · doble clic en knob = Centrar)"
+      >
+        Restablecer
+      </button>
+    </div>
+  );
+};
 
 export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
   project,
@@ -422,6 +488,7 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
   onJumpSection,
   outputLevelSettings,
   onOpenOutputLevel,
+  hideTopBar = false,
 }) => {
   const padOnly = isPadOnlySong(project);
   const effectiveAutoDb =
@@ -468,8 +535,8 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
           : 'flex-1 overflow-y-auto'
       }`}
     >
-      {/* Mixer Top Sub-bar (shown only in standalone Mixer view; when docked, Setlist/Arranger toolbar already provides these controls) */}
-      {!docked && (
+      {/* Mixer Top Sub-bar (shown only in standalone Mixer view unless merged into TransportDeck) */}
+      {!docked && !hideTopBar && (
         <div className="flex items-center justify-between gap-4 px-4 py-1.5 border-b border-studio-line bg-studio-panel/70 shrink-0">
           <div className="flex items-center gap-3">
             <div className="text-sm font-semibold tracking-tight text-studio-ink tabular-nums">
@@ -483,44 +550,13 @@ export const MultitrackMixer: React.FC<MultitrackMixerProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            {onOpenOutputLevel && outputLevelSettings && (
-              <button
-                type="button"
-                onClick={onOpenOutputLevel}
-                className={`lt-control inline-flex items-center gap-1.5 text-xs tabular-nums ${
-                  outputLevelSettings.enabled
-                    ? 'border-[var(--lt-accent)]/40 text-[var(--lt-accent)]'
-                    : 'text-[var(--lt-mut)]'
-                }`}
-                title="Emparejar volumen del Setlist y ver sugerencias para los faders"
-              >
-                <Gauge size={14} aria-hidden="true" />
-                <span>
-                  {formatWindowBadge(outputLevelSettings)}
-                  {outputLevelSettings.enabled && !padOnly && Math.abs(effectiveAutoDb) >= 0.05
-                    ? ` · ${formatPlainDb(effectiveAutoDb, { signed: true })}`
-                    : ''}
-                </span>
-              </button>
-            )}
-            {!padOnly && onEditTracks && (
-              <button
-                type="button"
-                onClick={onEditTracks}
-                className="text-xs font-medium text-studio-muted hover:text-studio-ink underline underline-offset-3 cursor-pointer"
-              >
-                Editar pistas
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onResetMixer}
-              className="text-xs font-medium text-studio-muted hover:text-studio-ink underline underline-offset-3 cursor-pointer"
-            >
-              Restablecer mezcla a 0 dB
-            </button>
-          </div>
+          <MixerHeaderActions
+            project={project}
+            outputLevelSettings={outputLevelSettings}
+            onOpenOutputLevel={onOpenOutputLevel}
+            onEditTracks={onEditTracks}
+            onResetMixer={onResetMixer}
+          />
         </div>
       )}
 

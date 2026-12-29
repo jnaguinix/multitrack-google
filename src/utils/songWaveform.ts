@@ -31,12 +31,14 @@ function sampleTrackPeak(track: TrackChannel, bucketIndex: number, totalDuration
 }
 
 /**
- * Calcula la envolvente de la mezcla en cada punto (`0..1`) usando **escala de referencia fija**:
+ * Calcula la envolvente de la mezcla en cada punto respecto a la **escala de referencia fija**:
  *
  * - La referencia se mide una sola vez sobre todas las pistas de música a ganancia `1.0` (0 dB),
  *   usando suma energética RMS (`sqrt(sum(p_i²))`).
  * - Al mutear una pista, enviarla a `Int.` o bajar su fader, esa energía **baja de verdad** sin que
  *   las demás pistas «se anchen» o se inflen para compensar.
+ * - Si alguna pista supera `0 dB` (p. ej. `+10 dB`), devuelve la proporción real sin recortarla plano
+ *   a `1.0`, para que `drawSectionWaveBars` pueda encajarla suavemente sin achatar los picos.
  * - Si se mutean todas las pistas de música, devuelve todo en `0` (línea plana de silencio real),
  *   sin volver a dibujar las pistas ocultas.
  */
@@ -74,7 +76,7 @@ export function getSongWaveformPeaks(project: SongProject | null, totalDurationS
       const p = sampleTrackPeak(track, i, totalDurationSec) * gain;
       activeSq += p * p;
     }
-    return Math.min(1, Math.sqrt(activeSq) / refMax);
+    return Math.sqrt(activeSq) / refMax;
   });
 }
 
@@ -89,7 +91,7 @@ export interface WaveBarsOptions {
   /** Tamaño del dibujo en píxeles CSS (el contexto ya trae la escala de pantalla). */
   width: number;
   height: number;
-  /** Picos normalizados (`getSongWaveformPeaks`), de `0` a `1` respecto a la referencia fija de la canción. */
+  /** Picos (`getSongWaveformPeaks`), respecto a la referencia fija de la canción (pueden superar `1` si hay faders > 0 dB). */
   peaks: ArrayLike<number>;
   sections: ReadonlyArray<WaveSection>;
   totalDurationSec: number;
@@ -137,10 +139,13 @@ export function drawSectionWaveBars(ctx: CanvasRenderingContext2D, o: WaveBarsOp
   const preserveScale = o.preserveScale !== false;
 
   let norm = 1;
+  let maxPeak = 0;
+  for (let i = 0; i < peaks.length; i++) maxPeak = Math.max(maxPeak, peaks[i] ?? 0);
   if (!preserveScale) {
-    let maxPeak = 0;
-    for (let i = 0; i < peaks.length; i++) maxPeak = Math.max(maxPeak, peaks[i] ?? 0);
     norm = maxPeak > 0 ? 1 / maxPeak : 1;
+  } else if (maxPeak > 1) {
+    // Si un fader supera 0 dB (p. ej. +10 dB), encajamos sin recortar plano los picos para conservar la forma orgánica.
+    norm = 1 / maxPeak;
   }
 
   const xs: number[] = new Array(sampleCount);
