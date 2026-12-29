@@ -186,7 +186,6 @@ export default function App() {
       .filter((p) => p.inSetlist)
       .sort((a, b) => (a.setlistOrder ?? Number.MAX_SAFE_INTEGER) - (b.setlistOrder ?? Number.MAX_SAFE_INTEGER));
   }, [projects]);
-  const [isEditingSetlist, setIsEditingSetlist] = useState(false);
   const [isClearSetlistConfirmOpen, setIsClearSetlistConfirmOpen] = useState(false);
   // Si el usuario vació el setlist o quitó la última canción, no remontar otra de la biblioteca (ni al reabrir).
   const [isAutoMountSuppressed, setIsAutoMountSuppressed] = useState<boolean>(() => {
@@ -317,16 +316,6 @@ export default function App() {
       updateCurrentProject,
       showToast,
     });
-
-  // «Iniciar en vivo»: monta la primera canción del setlist (sin reproducirla) y abre En vivo.
-  const handleStartLive = () => {
-    const first = setlistQueue[0];
-    if (!first) return;
-    handleSelectView('live');
-    if (currentProjectRef.current?.id !== first.id) {
-      handleLoadProjectImmediately(first.id, false);
-    }
-  };
 
   // Historial de «Deshacer» para la subida proporcional de faders (por canción).
   const [mixLiftUndoMap, setMixLiftUndoMap] = useState<Record<string, MixLiftUndo>>({});
@@ -621,12 +610,11 @@ export default function App() {
             ) : activeView === 'setlist' ? (
               <SetlistHeaderActions
                 hasSongs={setlistQueue.length > 0}
-                isEditing={isEditingSetlist}
-                onToggleEdit={() => setIsEditingSetlist((v) => !v)}
+                project={transportProject}
+                onChangePitch={handleChangePitch}
                 onRequestClear={() => setIsClearSetlistConfirmOpen(true)}
                 outputLevelSettings={outputLevelSettings}
                 onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
-                onStartLive={handleStartLive}
               />
             ) : undefined
           }
@@ -660,11 +648,8 @@ export default function App() {
               onAddSectionTemplate={handleAddSectionTemplate}
               outputLevelSettings={outputLevelSettings}
               onOpenOutputLevel={() => setIsOutputLevelOpen(true)}
-              isEditingStrip={isEditingSetlist}
-              onToggleEditStrip={() => setIsEditingSetlist((v) => !v)}
               showClearConfirm={isClearSetlistConfirmOpen}
               onSetShowClearConfirm={setIsClearSetlistConfirmOpen}
-              onStartLive={handleStartLive}
               onPlayPause={handlePlayPause}
               onStop={handleStop}
               onToggleVamp={handleToggleVamp}

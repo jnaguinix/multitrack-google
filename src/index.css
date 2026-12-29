@@ -1280,20 +1280,21 @@
   flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  padding: 7px clamp(12px, 2vw, 22px);
+  gap: 8px 12px;
+  padding: 7px clamp(12px, 2vw, 20px);
+  min-width: 0;
 }
-.lt-transport-mixer .lt-transport-song { flex: 1 1 120px; max-width: 280px; }
+.lt-transport-mixer .lt-transport-song { flex: 1 1 90px; min-width: 0; max-width: 240px; }
 .lt-transport-mixer .lt-transport-controls,
 .lt-transport-mixer .lt-transport-readout,
 .lt-transport-mixer .lt-transport-tools { flex: none; }
 .lt-transport-mixer .lt-transport-clock { font-size: 19px; }
-@media (max-width: 1180px) {
+@media (max-width: 1280px) {
   .lt-transport-mixer .lt-transport-mixer-sub { display: none; }
-  .lt-transport-mixer { gap: 6px 10px; }
   .lt-transport-mixer .lt-primary span { display: none; }
+  .lt-transport-mixer { gap: 6px 8px; }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1080px) {
   .lt-transport-mixer { flex-wrap: wrap; }
   .lt-transport-mixer .lt-transport-song { flex: 1 1 auto; max-width: none; }
   .lt-transport-mixer .lt-transport-tools { margin-left: auto; }

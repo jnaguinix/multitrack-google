@@ -5,7 +5,6 @@ import {
   Gauge,
   RotateCcw,
   Sliders,
-  Radio,
 } from 'lucide-react';
 import {
   PadHarmony,
@@ -28,7 +27,7 @@ import { CreatePadSongModal } from './modals/CreatePadSongModal';
 import { PadPackManagerModal } from './modals/PadPackManagerModal';
 import { PadStagePanel } from './PadStagePanel';
 import type { PadPackInfo } from '../utils/padPacks';
-import { isPadOnlySong } from '../utils/padSong';
+import { effectivePadNoteIndex, isPadOnlySong, noteIndexToLabel } from '../utils/padSong';
 import { SECTION_TEMPLATES } from '../utils/sectionTemplates';
 import { MenuItem, MenuLabel, PopoverMenu } from './ui/Menu';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/Dialog';
@@ -96,8 +95,6 @@ interface SetlistPageViewProps {
   onOptimizeProject: (song: SongProject) => void;
   /** Guarda las notas de una canción. */
   onUpdateSongNotes: (songId: string, notes: string) => void;
-  /** Monta la primera canción del setlist y abre la página En vivo. */
-  onStartLive: () => void;
   /** Qué hacer al terminar una canción (la flecha entre fichas); undefined = ajuste general. */
   onSetSongTransition: (songId: string, mode: SetlistTransitionMode | undefined) => void;
   /** Añade una sección de plantilla (Intro, Verso 1, Coro…) en la posición del cursor. */
@@ -105,11 +102,18 @@ interface SetlistPageViewProps {
   /** Ajustes de la ventana de salida (piso y techo en dB). */
   outputLevelSettings?: OutputLevelSettings;
   onOpenOutputLevel?: () => void;
-  /** Modo editar y confirmación de vaciado controlados desde la barra superior unificada. */
-  isEditingStrip?: boolean;
-  onToggleEditStrip?: () => void;
+  /** Confirmación de vaciado controlada desde la barra superior unificada. */
   showClearConfirm?: boolean;
   onSetShowClearConfirm?: (open: boolean) => void;
+}
+
+function formatTransposedKeyLabel(keySignature: string | undefined, pitchSemitones: number): string {
+  const safe = (keySignature ?? '').trim();
+  const isMinor = /(?:minor|min)$/i.test(safe) || /^[A-G][#b♯♭]?m\b/i.test(safe);
+  const root = noteIndexToLabel(effectivePadNoteIndex(safe, pitchSemitones));
+  const label = isMinor ? `${root}m` : root;
+  if (pitchSemitones === 0) return label;
+  return `${label} ${pitchSemitones > 0 ? '+' : ''}${pitchSemitones}`;
 }
 
 function songDuration(song: SongProject): number {
@@ -119,73 +123,101 @@ function songDuration(song: SongProject): number {
 
 export interface SetlistHeaderActionsProps {
   hasSongs: boolean;
-  isEditing: boolean;
-  onToggleEdit: () => void;
+  project?: SongProject | null;
+  onChangePitch?: (semitones: number) => void;
   onRequestClear?: () => void;
   outputLevelSettings?: OutputLevelSettings;
   onOpenOutputLevel?: () => void;
-  onStartLive: () => void;
 }
 
-/** Acciones rápidas del Setlist (`Editar`, `Vaciar`, `Volumen`, `Iniciar en vivo`) unificadas en la barra superior. */
+/** Acciones rápidas del Setlist (`Tono`, `Vaciar`, `Volumen`) unificadas en la barra superior. */
 export const SetlistHeaderActions: React.FC<SetlistHeaderActionsProps> = ({
   hasSongs,
-  isEditing,
-  onToggleEdit,
+  project,
+  onChangePitch,
   onRequestClear,
   outputLevelSettings,
   onOpenOutputLevel,
-  onStartLive,
-}) => (
-  <div className="flex items-center gap-1.5 shrink-0">
-    {hasSongs && (
-      <button
-        type="button"
-        onClick={onToggleEdit}
-        aria-pressed={isEditing}
-        className="lt-control whitespace-nowrap"
-        title="Muestra los botones para quitar canciones del setlist"
-      >
-        {isEditing ? 'Listo' : 'Editar'}
-      </button>
-    )}
-    {onRequestClear && hasSongs && (
-      <button
-        type="button"
-        onClick={onRequestClear}
-        className="lt-control inline-flex items-center gap-1.5 text-neutral-300 hover:text-amber-400 whitespace-nowrap"
-        aria-label="Vaciar setlist"
-        title="Vaciar el setlist sin borrar las canciones de la biblioteca"
-      >
-        <RotateCcw size={14} aria-hidden="true" />
-        <span className="max-xl:hidden">Vaciar</span>
-      </button>
-    )}
-    {onOpenOutputLevel && outputLevelSettings && (
-      <button
-        type="button"
-        onClick={onOpenOutputLevel}
-        className={`lt-control inline-flex items-center gap-1.5 text-xs whitespace-nowrap ${
-          outputLevelSettings.enabled ? 'text-emerald-300 border-emerald-500/40' : 'text-neutral-300'
-        }`}
-        title="Configurar piso y techo de volumen para las salidas de música del Setlist"
-      >
-        <Gauge size={14} aria-hidden="true" />
-        <span>{formatWindowBadge(outputLevelSettings)}</span>
-      </button>
-    )}
-    <button
-      type="button"
-      onClick={onStartLive}
-      disabled={!hasSongs}
-      className="lt-control lt-start-live whitespace-nowrap"
-      title="Monta la primera canción y abre la página En vivo"
-    >
-      <Radio size={15} aria-hidden="true" />
-      <span>Iniciar en vivo</span>
-    </button>
-  </div>
-);
+}) => {
+  const pitch = project?.pitchSemitones ?? 0;
+  const transposedLabel = formatTransposedKeyLabel(project?.keySignature, pitch);
+
+  return (
+    <div className="flex items-center gap-1.5 shrink-0">
+      {project && onChangePitch && (
+        <div
+          className={`inline-flex items-center gap-0.5 lt-control px-1 py-0 h-[34px] shrink-0 ${
+            pitch !== 0 ? 'border-[var(--lt-accent)]/40' : ''
+          }`}
+          role="group"
+          aria-label="Transportar canción"
+        >
+          <button
+            type="button"
+            disabled={pitch <= -6}
+            onClick={() => onChangePitch(Math.max(-6, pitch - 1))}
+            className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-white/10 disabled:opacity-35 cursor-pointer text-sm leading-none"
+            aria-label="Bajar medio tono"
+            title="Bajar medio tono (−1 st)"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (pitch !== 0) onChangePitch(0);
+            }}
+            className={`min-w-[3.4ch] px-1 text-center text-xs tabular-nums font-medium whitespace-nowrap ${
+              pitch !== 0 ? 'text-[var(--lt-accent)] cursor-pointer hover:underline' : 'text-neutral-200 cursor-default'
+            }`}
+            title={
+              pitch === 0
+                ? `Tono original (${project.keySignature || '—'})`
+                : `${project.keySignature || '—'} (${pitch > 0 ? '+' : ''}${pitch} st) · Clic para volver al original`
+            }
+          >
+            {transposedLabel}
+          </button>
+          <button
+            type="button"
+            disabled={pitch >= 6}
+            onClick={() => onChangePitch(Math.min(6, pitch + 1))}
+            className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-white/10 disabled:opacity-35 cursor-pointer text-sm leading-none"
+            aria-label="Subir medio tono"
+            title="Subir medio tono (+1 st)"
+          >
+            +
+          </button>
+        </div>
+      )}
+      {onRequestClear && hasSongs && (
+        <button
+          type="button"
+          onClick={onRequestClear}
+          className="lt-control inline-flex items-center gap-1.5 text-neutral-300 hover:text-amber-400 whitespace-nowrap"
+          aria-label="Vaciar setlist"
+          title="Vaciar el setlist sin borrar las canciones de la biblioteca"
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          <span className="max-xl:hidden">Vaciar</span>
+        </button>
+      )}
+      {onOpenOutputLevel && outputLevelSettings && (
+        <button
+          type="button"
+          onClick={onOpenOutputLevel}
+          className={`lt-control inline-flex items-center gap-1.5 text-xs whitespace-nowrap ${
+            outputLevelSettings.enabled ? 'text-emerald-300 border-emerald-500/40' : 'text-neutral-300'
+          }`}
+          title="Configurar piso y techo de volumen para las salidas de música del Setlist"
+        >
+          <Gauge size={14} aria-hidden="true" />
+          <span>{formatWindowBadge(outputLevelSettings)}</span>
+        </button>
+      )}
+    </div>
+  );
+};
 
 export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   project,
@@ -239,14 +271,12 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   onImportPadPack,
   onDeletePadPack,
   onResetMixer,
-  onStartLive,
   outputLevelSettings,
   onOpenOutputLevel,
   onSetSongTransition,
   onAddSectionTemplate,
   onChangeBpm,
-  isEditingStrip: controlledEditingStrip,
-  onToggleEditStrip,
+  onChangePitch,
   showClearConfirm: controlledClearConfirm,
   onSetShowClearConfirm,
 }) => {
@@ -257,12 +287,9 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isCreatePadOpen, setIsCreatePadOpen] = useState(false);
   const [isPackModalOpen, setIsPackModalOpen] = useState(false);
-  const [localEditingStrip, setLocalEditingStrip] = useState(false);
-  const isEditingStrip = controlledEditingStrip ?? localEditingStrip;
-  const toggleEditingStrip = onToggleEditStrip ?? (() => setLocalEditingStrip((v) => !v));
   const showClearConfirm = controlledClearConfirm ?? localClearConfirm;
   const setShowClearConfirm = onSetShowClearConfirm ?? setLocalClearConfirm;
-  const actionsUnifiedInTransport = controlledEditingStrip !== undefined && Boolean(project);
+  const actionsUnifiedInTransport = onSetShowClearConfirm !== undefined && Boolean(project);
 
   useEffect(() => {
     return () => {
@@ -532,12 +559,11 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
           <div className="lt-plan-header-actions">
             <SetlistHeaderActions
               hasSongs={setlistQueue.length > 0}
-              isEditing={isEditingStrip}
-              onToggleEdit={toggleEditingStrip}
+              project={project}
+              onChangePitch={onChangePitch}
               onRequestClear={onClearSetlist ? () => setShowClearConfirm(true) : undefined}
               outputLevelSettings={outputLevelSettings}
               onOpenOutputLevel={onOpenOutputLevel}
-              onStartLive={onStartLive}
             />
           </div>
         )}
@@ -566,7 +592,7 @@ export const SetlistPageView: React.FC<SetlistPageViewProps> = ({
           isMounting={Boolean(transport.isMountingSong)}
           mountingText={transport.mountingProgressText ?? undefined}
           globalMode={setlistTransitionMode}
-          isEditing={isEditingStrip}
+          isEditing={false}
           startOffsets={startOffsets}
           statusOf={statusOf}
           canOptimize={(song) => !isDesktopApp() && !isPadOnlySong(song) && !audioEngine.isProjectPcmReady(song) && song.tracks.length > 0}
