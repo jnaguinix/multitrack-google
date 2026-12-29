@@ -58,6 +58,12 @@ interface Deps {
   getInvoke: () => Invoke | null;
   /** Aviso visible para el usuario (toast). */
   notice: (msg: string) => void;
+  /** Avisa cuando el usuario eligió una carpeta nueva para regenerar la caché, para guardar las nuevas rutas. */
+  onTracksRelinked?: (
+    projectId: string,
+    folderPath: string,
+    pathsByTrackId: Map<string, { filePath: string; fileName: string }>
+  ) => void;
 }
 
 export class NativeCacheManager {
@@ -377,9 +383,16 @@ export class NativeCacheManager {
 
       // 1. INTENTO 1: Rutas de archivos originales en disco (track.filePath)
       const tracksWithPaths = project.tracks.filter((t) => Boolean(t.filePath));
+      const missingFileNames: string[] = [];
+      for (const t of project.tracks) {
+        if (!t.filePath) missingFileNames.push(t.fileName || t.name);
+      }
       if (tracksWithPaths.length === project.tracks.length && tracksWithPaths.length > 0) {
         const paths = tracksWithPaths.map((t) => t.filePath!);
         const existResults = await checkFilesExist(paths);
+        tracksWithPaths.forEach((t, i) => {
+          if (!existResults[i]) missingFileNames.push(t.fileName || t.name);
+        });
         const allExist = existResults.every(Boolean);
 
         if (allExist) {
@@ -420,6 +433,7 @@ export class NativeCacheManager {
         const total = stems.length;
         let completed = 0;
         const importedIds = new Set<string>();
+        const stemErrors: string[] = [];
 
         for (let i = 0; i < total; i++) {
           const stem = stems[i];
@@ -429,23 +443,37 @@ export class NativeCacheManager {
             `Decodificando "${label}" (${i + 1}/${total})...`
           );
 
-          const arrayBuf = await extractStemArrayBuffer(stem);
-          if (!arrayBuf || arrayBuf.byteLength === 0) continue;
+          try {
+            const arrayBuf = await extractStemArrayBuffer(stem);
+            if (!arrayBuf || arrayBuf.byteLength === 0) {
+              stemErrors.push(`${label}: sin datos`);
+              continue;
+            }
 
-          await importTrackBytesRaw(
-            project.id,
-            stem.trackId,
-            stem.fileName || `${stem.trackId}.mp3`,
-            new Uint8Array(arrayBuf)
-          );
-          completed++;
-          importedIds.add(stem.trackId);
+            await importTrackBytesRaw(
+              project.id,
+              stem.trackId,
+              stem.fileName || `${stem.trackId}.mp3`,
+              new Uint8Array(arrayBuf)
+            );
+            completed++;
+            importedIds.add(stem.trackId);
+          } catch (stemErr: any) {
+            console.warn(`[NativeAudioEngine] Falló la pista IndexedDB "${label}":`, stemErr);
+            stemErrors.push(`${label}: ${stemErr?.message || stemErr}`);
+          }
         }
 
-        if (completed > 0) {
+        if (completed > 0 || stemErrors.length > 0) {
           this.notify();
           await this.checkProjectCacheStatus(project);
-          const problem = importIncompleteReason({ tracks: [...importedIds].map((trackId) => ({ trackId })) }, project.tracks.map((t) => t.id));
+          const problem = importIncompleteReason(
+            {
+              tracks: [...importedIds].map((trackId) => ({ trackId })),
+              errors: stemErrors,
+            },
+            project.tracks.map((t) => t.id)
+          );
           if (problem) throw new Error(`Caché incompleta: ${problem}`);
           onProgress?.(100, `¡Caché nativa generada para ${completed} pistas!`);
           return true;
@@ -454,8 +482,12 @@ export class NativeCacheManager {
 
       // 3. INTENTO 3: Solicitar carpeta con selector nativo de Windows (solo si el usuario lo pidió)
       if (!askForFolder) {
+        const missingDetail =
+          missingFileNames.length > 0
+            ? ` (faltan: ${missingFileNames.slice(0, 4).join(', ')}${missingFileNames.length > 4 ? ` y ${missingFileNames.length - 4} más` : ''})`
+            : '';
         throw new Error(
-          `No se encuentran los archivos originales de "${project.title}". Usa «Generar caché nativa» o «Reubicar carpeta» para elegir su carpeta.`
+          `No se encuentran los archivos originales de "${project.title}"${missingDetail}. Usa «Generar caché nativa» o «Reubicar carpeta» para elegir su carpeta.`
         );
       }
       onProgress?.(30, `Solicitando carpeta original para "${project.title}"...`);
@@ -476,10 +508,12 @@ export class NativeCacheManager {
       if (matches.length === 0) {
         throw new Error('Ningún archivo de la carpeta coincide con las pistas de la canción. Elige la carpeta correcta o reimporta la canción.');
       }
+      const pathsByTrackId = new Map<string, { filePath: string; fileName: string }>();
       const filesToImport = matches.map(({ file, track }) => {
-        track.filePath = file.filePath;
+        pathsByTrackId.set(track.id, { filePath: file.filePath, fileName: file.fileName });
         return { filePath: file.filePath, trackId: track.id };
       });
+      this.deps.onTracksRelinked?.(project.id, selectedFolder, pathsByTrackId);
 
       onProgress?.(60, `Decodificando ${filesToImport.length} pistas...`);
       const res: any = await invoke('audio_import_tracks', {

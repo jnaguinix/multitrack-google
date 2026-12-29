@@ -71,7 +71,7 @@ export async function pickNativeFiles(): Promise<string[] | null> {
         filters: [
           {
             name: 'Audio',
-            extensions: ['wav', 'mp3', 'ogg', 'flac', 'm4a', 'aac', 'webm', 'opus', 'aif', 'aiff', 'caf'],
+            extensions: ['wav', 'mp3', 'ogg', 'flac', 'm4a', 'aac', 'aif', 'aiff', 'caf', 'alac'],
           },
         ],
       },

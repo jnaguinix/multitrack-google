@@ -2,9 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const CACHE_FORMAT_VERSION: u32 = 1;
 pub const MONO_SIDE_THRESHOLD_DB: f64 = -40.0;
+static TMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +141,26 @@ pub fn get_track_json_path(base_dir: &Path, project_id: &str, sample_rate: u32, 
     get_project_cache_dir(base_dir, project_id, sample_rate).join(format!("{track_id}.json"))
 }
 
+/// Comprueba que los metadatos de caché son válidos (versión, canales 1/2 y `frame_count > 0`) y que el `.pcm`
+/// contiene al menos los bytes declarados. Un JSON dañado con `frame_count: 0` no puede darse por caché válida.
+pub fn is_valid_cached_meta_and_pcm(meta: &TrackPcmMetadata, pcm_path: &Path) -> bool {
+    if meta.format_version != CACHE_FORMAT_VERSION || meta.frame_count == 0 {
+        return false;
+    }
+    let bytes_per_frame: u64 = match meta.channels {
+        1 => 2,
+        2 => 4,
+        _ => return false,
+    };
+    let Some(expected_bytes) = meta.frame_count.checked_mul(bytes_per_frame) else {
+        return false;
+    };
+    let Ok(pcm_len) = fs::metadata(pcm_path).map(|m| m.len()) else {
+        return false;
+    };
+    pcm_len >= expected_bytes
+}
+
 /// Returns true if the track PCM cache needs to be (re)converted, because
 /// it does not exist or the original file size/modification date changed.
 pub fn should_reconvert_track(
@@ -173,11 +195,8 @@ pub fn should_reconvert_track(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    // Un PCM truncado (copia interrumpida, disco lleno) tiene metadatos válidos pero no es una caché: dejarlo pasar
-    // haría que "Generar caché nativa" lo diera por bueno mientras la carga de la canción lo rechaza.
-    let bytes_per_frame: u64 = if meta.channels == 1 { 2 } else { 4 };
-    let pcm_len = fs::metadata(&pcm_path).map(|m| m.len()).unwrap_or(0);
-    if pcm_len < meta.frame_count * bytes_per_frame {
+    // Un PCM truncado o un JSON corrupto (0 fotogramas, versión distinta o canales inválidos) debe regenerarse.
+    if !is_valid_cached_meta_and_pcm(&meta, &pcm_path) {
         return true;
     }
 
@@ -186,17 +205,13 @@ pub fn should_reconvert_track(
         || target_sample_rate != meta.target_sample_rate
 }
 
-/// Las pistas de `track_ids` cuya caché está COMPLETA: metadatos legibles y un PCM al menos tan grande como dicen
-/// (`frame_count` × bytes por fotograma). Un PCM truncado (copia interrumpida, disco lleno) no cuenta como caché:
-/// dar la caché por lista con un archivo a medias haría sonar la pista cortada o montar la canción con error.
+/// Las pistas de `track_ids` cuya caché está COMPLETA: metadatos válidos y un PCM al menos tan grande como dicen.
 pub fn collect_cached_tracks(base_dir: &Path, project_id: &str, sample_rate: u32, track_ids: &[String]) -> Vec<TrackPcmMetadata> {
     let mut out = Vec::new();
     for track_id in track_ids {
         let Ok(meta) = read_track_metadata(base_dir, project_id, sample_rate, track_id) else { continue };
         let pcm_path = get_track_pcm_path(base_dir, project_id, sample_rate, track_id);
-        let Ok(len) = fs::metadata(&pcm_path).map(|m| m.len()) else { continue };
-        let bytes_per_frame: u64 = if meta.channels == 1 { 2 } else { 4 };
-        if len >= meta.frame_count * bytes_per_frame {
+        if is_valid_cached_meta_and_pcm(&meta, &pcm_path) {
             out.push(meta);
         }
     }
@@ -281,56 +296,67 @@ pub fn write_track_pcm_and_metadata(
     let pcm_path = get_track_pcm_path(base_dir, project_id, metadata.target_sample_rate, &metadata.track_id);
     let json_path = get_track_json_path(base_dir, project_id, metadata.target_sample_rate, &metadata.track_id);
 
-    let tmp_pcm = pcm_path.with_extension("pcm.tmp");
-    let tmp_json = json_path.with_extension("json.tmp");
+    let seq = TMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_pcm = cache_dir.join(format!("{}.tmp.{pid}.{seq}.pcm", metadata.track_id));
+    let tmp_json = cache_dir.join(format!("{}.tmp.{pid}.{seq}.json", metadata.track_id));
 
-    // 1. Write PCM file via large 4MB buffer and fast chunked/direct slice
-    {
-        let file = File::create(&tmp_pcm).map_err(|e| format!("Error creando archivo PCM temporal: {e}"))?;
-        let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
-
-        #[cfg(target_endian = "little")]
+    let write_res = (|| -> Result<(), String> {
+        // 1. Write PCM file via large 4MB buffer and fast chunked/direct slice
         {
-            let byte_slice = unsafe {
-                std::slice::from_raw_parts(
-                    pcm_samples.as_ptr() as *const u8,
-                    pcm_samples.len() * std::mem::size_of::<i16>(),
-                )
-            };
-            writer
-                .write_all(byte_slice)
-                .map_err(|e| format!("Error escribiendo PCM: {e}"))?;
-        }
+            let file = File::create(&tmp_pcm).map_err(|e| format!("Error creando archivo PCM temporal: {e}"))?;
+            let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
 
-        #[cfg(not(target_endian = "little"))]
-        {
-            let mut chunk_buf = Vec::with_capacity(65536 * 2);
-            for chunk in pcm_samples.chunks(65536) {
-                chunk_buf.clear();
-                for &sample in chunk {
-                    chunk_buf.extend_from_slice(&sample.to_le_bytes());
-                }
+            #[cfg(target_endian = "little")]
+            {
+                let byte_slice = unsafe {
+                    std::slice::from_raw_parts(
+                        pcm_samples.as_ptr() as *const u8,
+                        pcm_samples.len() * std::mem::size_of::<i16>(),
+                    )
+                };
                 writer
-                    .write_all(&chunk_buf)
+                    .write_all(byte_slice)
                     .map_err(|e| format!("Error escribiendo PCM: {e}"))?;
             }
+
+            #[cfg(not(target_endian = "little"))]
+            {
+                let mut chunk_buf = Vec::with_capacity(65536 * 2);
+                for chunk in pcm_samples.chunks(65536) {
+                    chunk_buf.clear();
+                    for &sample in chunk {
+                        chunk_buf.extend_from_slice(&sample.to_le_bytes());
+                    }
+                    writer
+                        .write_all(&chunk_buf)
+                        .map_err(|e| format!("Error escribiendo PCM: {e}"))?;
+                }
+            }
+
+            writer.flush().map_err(|e| format!("Error en flush de PCM: {e}"))?;
         }
 
-        writer.flush().map_err(|e| format!("Error en flush de PCM: {e}"))?;
+        // 2. Write JSON metadata
+        {
+            let json_str = serde_json::to_string_pretty(metadata)
+                .map_err(|e| format!("Error serializando metadatos JSON: {e}"))?;
+            fs::write(&tmp_json, json_str).map_err(|e| format!("Error escribiendo JSON temporal: {e}"))?;
+        }
+
+        // 3. Atomic rename
+        fs::rename(&tmp_pcm, &pcm_path).map_err(|e| format!("Error al renombrar archivo PCM definitivo: {e}"))?;
+        fs::rename(&tmp_json, &json_path).map_err(|e| format!("Error al renombrar archivo JSON definitivo: {e}"))?;
+
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_pcm);
+        let _ = fs::remove_file(&tmp_json);
     }
 
-    // 2. Write JSON metadata
-    {
-        let json_str = serde_json::to_string_pretty(metadata)
-            .map_err(|e| format!("Error serializando metadatos JSON: {e}"))?;
-        fs::write(&tmp_json, json_str).map_err(|e| format!("Error escribiendo JSON temporal: {e}"))?;
-    }
-
-    // 3. Atomic rename
-    fs::rename(&tmp_pcm, &pcm_path).map_err(|e| format!("Error al renombrar archivo PCM definitivo: {e}"))?;
-    fs::rename(&tmp_json, &json_path).map_err(|e| format!("Error al renombrar archivo JSON definitivo: {e}"))?;
-
-    Ok(())
+    write_res
 }
 
 /// Reads the metadata JSON for a track from disk.
@@ -461,6 +487,42 @@ mod tests {
         for bueno in ["song-1", "abc_123", "Canción nueva", "a.b", "1f2e3d4c-aaaa"] {
             assert!(validate_path_id(bueno).is_ok(), "{bueno:?} debería aceptarse");
         }
+    }
+
+    #[test]
+    fn test_metadata_con_cero_fotogramas_o_version_invalida_se_rechaza() {
+        let temp_dir = std::env::temp_dir().join(format!("omnitracks_cache_zero_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let original = temp_dir.join("original.wav");
+        fs::write(&original, vec![0u8; 256]).unwrap();
+        let fs_meta = fs::metadata(&original).unwrap();
+        let mod_ms = fs_meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let base_meta = TrackPcmMetadata {
+            format_version: CACHE_FORMAT_VERSION,
+            track_id: "t0".to_string(),
+            target_sample_rate: 48000,
+            original_sample_rate: 48000,
+            original_channels: 1,
+            original_path: original.to_string_lossy().to_string(),
+            original_file_size: fs_meta.len(),
+            original_modified_ms: mod_ms,
+            channels: 1,
+            is_effectively_mono: true,
+            frame_count: 0,
+            duration_sec: 0.0,
+            peaks: vec![],
+            created_at: "2026-12-28T00:00:00Z".to_string(),
+        };
+        write_track_pcm_and_metadata(&temp_dir, "p", &base_meta, &[]).unwrap();
+        assert!(should_reconvert_track(&temp_dir, "p", 48000, "t0", &original));
+        assert!(collect_cached_tracks(&temp_dir, "p", 48000, &["t0".to_string()]).is_empty());
+
+        let bad_ver = TrackPcmMetadata { format_version: 99, frame_count: 100, ..base_meta };
+        write_track_pcm_and_metadata(&temp_dir, "p", &bad_ver, &vec![0i16; 100]).unwrap();
+        assert!(should_reconvert_track(&temp_dir, "p", 48000, "t0", &original));
+        assert!(collect_cached_tracks(&temp_dir, "p", 48000, &["t0".to_string()]).is_empty());
+
+        let _ = fs::remove_dir_all(temp_dir);
     }
 
     #[test]

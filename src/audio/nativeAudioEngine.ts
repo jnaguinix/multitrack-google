@@ -121,9 +121,18 @@ export class NativeAudioEngine {
   private currentTransport: TransportState = { ...INITIAL_NATIVE_TRANSPORT };
 
   /** Caché PCM nativa: avance de la decodificación, estado «lista» y generación (ver `nativeCacheManager.ts`). */
+  private onTracksRelinkedCallback:
+    | ((
+        projectId: string,
+        folderPath: string,
+        pathsByTrackId: Map<string, { filePath: string; fileName: string }>
+      ) => void)
+    | null = null;
   private readonly cache = new NativeCacheManager({
     getInvoke,
     notice: (msg) => this.onNoticeCallback?.(msg),
+    onTracksRelinked: (projectId, folderPath, pathsByTrackId) =>
+      this.onTracksRelinkedCallback?.(projectId, folderPath, pathsByTrackId),
   });
   private playPendingProjectId: string | null = null;
 
@@ -209,6 +218,18 @@ export class NativeAudioEngine {
 
   public setOnDeviceDisconnected(cb: ((disconnected: boolean) => void) | null): void {
     this.onDeviceDisconnectedCallback = cb;
+  }
+
+  public setOnTracksRelinked(
+    cb:
+      | ((
+          projectId: string,
+          folderPath: string,
+          pathsByTrackId: Map<string, { filePath: string; fileName: string }>
+        ) => void)
+      | null
+  ): void {
+    this.onTracksRelinkedCallback = cb;
   }
 
   public getTransportState(): TransportState {

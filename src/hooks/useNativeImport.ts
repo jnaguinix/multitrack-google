@@ -238,7 +238,6 @@ export function useNativeImport({
             updatedAt: Date.now(),
           };
 
-          setMissingNativeCache(false);
           audioEngine.updateProjectConfig(newSongProject);
           setCurrentProject(newSongProject);
           setProjects((prev) =>
@@ -264,18 +263,6 @@ export function useNativeImport({
           `[NativeImport] "${newSongProject.title}" montada en UI en ${mountMs.toFixed(1)} ms. Decodificando ${scanned.files.length} pistas en segundo plano (ya está en el setlist)...`
         );
 
-        nativeAudioEngine.markImportStarted(
-          targetProjectId,
-          `Decodificando ${scanned.files.length} pistas...`,
-          scanned.files.length
-        );
-        setImportStatusText(`Convirtiendo ${scanned.files.length} pistas en segundo plano (0%)...`);
-        const unsubscribeImportProgress = nativeAudioEngine.subscribeCache(() => {
-          const live = nativeAudioEngine.formatImportProgress(targetProjectId);
-          if (live) setImportStatusText(`Convirtiendo "${newSongProject.title}": ${live}`);
-        });
-        showToast(`"${newSongProject.title}": montada en biblioteca. Decodificando pistas...`);
-
         const importedIds = new Set(initialTracks.map((tr) => tr.id));
         const filesToImport = scanned.files
           .filter((f) => importedIds.has(f.trackId))
@@ -283,6 +270,23 @@ export function useNativeImport({
             filePath: f.filePath,
             trackId: finalIdByScanId.get(f.trackId) ?? f.trackId,
           }));
+
+        if (filesToImport.length === 0) {
+          showToast(`"${newSongProject.title}": sin pistas nuevas para decodificar.`);
+          return;
+        }
+
+        nativeAudioEngine.markImportStarted(
+          targetProjectId,
+          `Decodificando ${filesToImport.length} pistas...`,
+          filesToImport.length
+        );
+        setImportStatusText(`Convirtiendo ${filesToImport.length} pistas en segundo plano (0%)...`);
+        const unsubscribeImportProgress = nativeAudioEngine.subscribeCache(() => {
+          const live = nativeAudioEngine.formatImportProgress(targetProjectId);
+          if (live) setImportStatusText(`Convirtiendo "${newSongProject.title}": ${live}`);
+        });
+        showToast(`"${newSongProject.title}": montada en biblioteca. Decodificando pistas...`);
 
         invoke('audio_import_tracks', {
           projectId: targetProjectId,
@@ -327,20 +331,28 @@ export function useNativeImport({
                 !currentProjectRef.current || currentProjectRef.current.id === targetProjectId;
               if (isStillCurrent) {
                 setCurrentProject(completedProject);
-                setMissingNativeCache(false);
-
-                nativeAudioEngine
-                  .loadProject(completedProject)
-                  .then(() => {
-                    showToast(`"${completedProject.title}": lista para reproducir.`);
-                    console.info(`[NativeImport] "${completedProject.title}" cargada en motor nativo.`);
-                  })
-                  .catch((loadErr) => {
-                    console.error('[NativeImport] Error cargando proyecto en motor nativo:', loadErr);
-                    showToast(`Pistas decodificadas, pero ocurrió un error al cargar: ${loadErr}`);
-                  });
+                if (incomplete) {
+                  // No ocultar el aviso ni montar una caché incompleta en el motor.
+                  setMissingNativeCache(true);
+                  void nativeAudioEngine.checkProjectCacheStatus(completedProject);
+                } else {
+                  setMissingNativeCache(false);
+                  nativeAudioEngine
+                    .loadProject(completedProject)
+                    .then(() => {
+                      showToast(`"${completedProject.title}": lista para reproducir.`);
+                      console.info(`[NativeImport] "${completedProject.title}" cargada en motor nativo.`);
+                    })
+                    .catch((loadErr) => {
+                      console.error('[NativeImport] Error cargando proyecto en motor nativo:', loadErr);
+                      showToast(`Pistas decodificadas, pero ocurrió un error al cargar: ${loadErr}`);
+                    });
+                }
               } else {
-                showToast(`"${completedProject.title}": decodificación completada en biblioteca.`);
+                void nativeAudioEngine.checkProjectCacheStatus(completedProject);
+                if (!incomplete) {
+                  showToast(`"${completedProject.title}": decodificación completada en biblioteca.`);
+                }
               }
             }
           })

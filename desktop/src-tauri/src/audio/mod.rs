@@ -236,6 +236,12 @@ pub async fn audio_cancel_import(
     Ok(())
 }
 
+/// Extensiones de audio que el motor nativo (`symphonia` con `features = ["all"]`) puede decodificar.
+/// Fuente única para `audio_scan_folder` y `audio_scan_files` (antes faltaban `aif`/`aiff`/`caf`/`alac`).
+const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "ogg", "flac", "m4a", "aac", "aif", "aiff", "caf", "alac",
+];
+
 #[tauri::command]
 pub async fn audio_import_tracks(
     app: tauri::AppHandle,
@@ -257,11 +263,15 @@ pub async fn audio_import_tracks(
     };
 
     cache::validate_path_id(&project_id)?;
+    for file in &files {
+        cache::validate_path_id(&file.track_id)?;
+    }
     // La caché de esta canción va a cambiar: lo que se estuviera midiendo ya no vale.
     state.loudness.cancel(&project_id);
 
-    // 1. Comprobar espacio libre real antes de empezar (solo para pistas que aún no tienen caché válida;
-    //    un MP3 comprimido se expande ~10× a PCM 48 kHz estéreo, mientras un WAV ocupa ~2× con el temporal).
+    // 1. Comprobar espacio libre real antes de empezar (solo para pistas que aún no tienen caché válida).
+    //    Si podemos leer la duración real del encabezado, estimamos el máximo exacto en PCM estéreo i16
+    //    (`dur × sample_rate × 4`); así un MP3 de 320 kbps de 10 min no exige más del doble de espacio real.
     let mut total_estimated_needed: u64 = 0;
     let mut has_long_track = false;
     for file in &files {
@@ -272,11 +282,21 @@ pub async fn audio_import_tracks(
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(20 * 1024 * 1024);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let is_uncompressed = matches!(ext.as_str(), "wav" | "aif" | "aiff");
-        let multiplier: u64 = if is_uncompressed { 2 } else { 10 };
-        if (is_uncompressed && size > 60 * 1024 * 1024) || (!is_uncompressed && size > 12 * 1024 * 1024) {
+        let probed_dur = probe_audio_duration(path);
+        if (is_uncompressed && size > 60 * 1024 * 1024)
+            || (!is_uncompressed && size > 12 * 1024 * 1024)
+            || probed_dur.is_some_and(|d| d > 360.0)
+        {
             has_long_track = true;
         }
-        total_estimated_needed = total_estimated_needed.saturating_add((size.saturating_mul(multiplier)).max(10 * 1024 * 1024));
+        let track_need = if let Some(dur) = probed_dur.filter(|d| d.is_finite() && *d > 0.0) {
+            // Máximo real: estéreo i16 (4 B/frame) a la frecuencia destino.
+            ((dur * sample_rate as f64 * 4.0) as u64).max(2 * 1024 * 1024)
+        } else {
+            let multiplier: u64 = if is_uncompressed { 2 } else { 8 };
+            size.saturating_mul(multiplier).max(10 * 1024 * 1024)
+        };
+        total_estimated_needed = total_estimated_needed.saturating_add(track_need);
     }
     if total_estimated_needed > 0 {
         cache::check_free_disk_space(&local_data, total_estimated_needed)?;
@@ -1145,7 +1165,6 @@ pub async fn audio_scan_folder(
         }
     }
 
-    let audio_extensions = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
     let mut files = Vec::new();
     let entries = std::fs::read_dir(p).map_err(|e| format!("Error leyendo carpeta: {e}"))?;
 
@@ -1157,7 +1176,7 @@ pub async fn audio_scan_folder(
                 && path
                     .extension()
                     .and_then(|s| s.to_str())
-                    .map(|s| audio_extensions.contains(&s.to_lowercase().as_str()))
+                    .map(|s| SUPPORTED_AUDIO_EXTENSIONS.contains(&s.to_lowercase().as_str()))
                     .unwrap_or(false)
         })
         .collect();
@@ -1214,7 +1233,6 @@ pub async fn audio_scan_files(
         .unwrap_or("Importado")
         .to_string();
 
-    let audio_extensions = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
     let mut files = Vec::new();
 
     // Archivos de audio válidos de la selección, en el orden elegido.
@@ -1226,7 +1244,7 @@ pub async fn audio_scan_files(
                 && path
                     .extension()
                     .and_then(|s| s.to_str())
-                    .map(|s| audio_extensions.contains(&s.to_lowercase().as_str()))
+                    .map(|s| SUPPORTED_AUDIO_EXTENSIONS.contains(&s.to_lowercase().as_str()))
                     .unwrap_or(false)
         })
         .collect();
@@ -1298,6 +1316,8 @@ pub async fn audio_import_track_bytes_raw(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "Falta cabecera x-track-id".to_string())?
         .to_string();
+    cache::validate_path_id(&project_id)?;
+    cache::validate_path_id(&track_id)?;
     let file_name = headers
         .get("x-file-name")
         .and_then(|v| v.to_str().ok())
@@ -1323,11 +1343,12 @@ pub async fn audio_import_track_bytes_raw(
     cache::check_free_disk_space(&local_data, (bytes.len() as u64) * 4)?;
 
     let cancel_flag = state.create_import_cancel_flag(&project_id).await;
+    let project_id_for_task = project_id.clone();
 
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         import::decode_and_cache_track_bytes(
             &local_data,
-            &project_id,
+            &project_id_for_task,
             &track_id,
             &file_name,
             bytes,
@@ -1336,7 +1357,10 @@ pub async fn audio_import_track_bytes_raw(
         )
     })
     .await
-    .map_err(|e| format!("Fallo en tarea blocking de bytes: {e}"))?
+    .map_err(|e| format!("Fallo en tarea blocking de bytes: {e}"));
+
+    state.clear_import_cancel_flag(&project_id).await;
+    result?
 }
 
 

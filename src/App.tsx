@@ -5,6 +5,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from './audio/audioEngine';
+import { nativeAudioEngine } from './audio/nativeAudioEngine';
 import { useStudioShortcuts } from './hooks/useStudioShortcuts';
 import { ActionToast, DeleteFromLibraryDialog, MissingFolderDialog } from './components/AppDialogs';
 import { useOptimization } from './hooks/useOptimization';
@@ -179,6 +180,34 @@ export default function App() {
     setNativeCacheProgress,
     generateMissingCache,
   } = useNativeCacheBanner({ currentProject, isDesktopApp, showToast });
+
+  // Persistir nuevas rutas cuando «Generar caché nativa» reubica una carpeta para no perderlas al reiniciar.
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    nativeAudioEngine.setOnTracksRelinked((projectId, folderPath, pathsByTrackId) => {
+      const target = projectsRef.current.find((p) => p.id === projectId);
+      if (!target) return;
+      const updatedTracks = target.tracks.map((t) => {
+        const next = pathsByTrackId.get(t.id);
+        return next ? { ...t, filePath: next.filePath, fileName: next.fileName } : t;
+      });
+      const updatedProj: SongProject = {
+        ...target,
+        folderPath,
+        tracks: updatedTracks,
+        updatedAt: Date.now(),
+      };
+      const nextList = projectsRef.current.map((p) => (p.id === projectId ? updatedProj : p));
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      if (currentProjectRef.current?.id === projectId) {
+        currentProjectRef.current = updatedProj;
+        setCurrentProject(updatedProj);
+      }
+      void projectSaves.saveNow(updatedProj);
+    });
+    return () => nativeAudioEngine.setOnTracksRelinked(null);
+  }, [isDesktopApp, projectsRef, currentProjectRef, setProjects, setCurrentProject]);
 
   // Derived ordered Setlist Queue
   const setlistQueue = useMemo(() => {
